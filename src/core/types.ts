@@ -25,6 +25,7 @@ export interface VideoMarkupMark {
   readonly note: string;
   readonly baseFrame: CapturedVideoFrame;
   readonly updatedAt: number;
+  readonly lastPromptLine?: string | undefined;
 }
 
 export interface ContentRect {
@@ -34,11 +35,20 @@ export interface ContentRect {
   readonly height: number;
 }
 
+export interface PromptLineSyncUpdate {
+  readonly prevLine: string | null;
+  readonly prevPrefix: string | null;
+  readonly nextLine: string | null;
+  readonly mediaName: string;
+}
+
 export interface DraftSyncAdapter {
   /** Called whenever a mark's rendered PNG is created or updated in place. */
   readonly onUpsertImage: (imageId: string, file: File, mark: VideoMarkupMark) => void;
   /** Called when a mark is undone to empty or deleted. */
   readonly onRemoveImage: (imageId: string) => void;
-  /** Called whenever the sorted timecoded summary block for a video changes. */
-  readonly onSyncPromptBlock: (nextBlock: string, prevBlock: string) => void;
+  /** Preferred per-line anchor sync that preserves manual edits to other lines. */
+  readonly onSyncPromptLine?: ((update: PromptLineSyncUpdate) => void) | undefined;
+  /** Legacy whole-block prompt sync (kept for backward compatibility). */
+  readonly onSyncPromptBlock?: ((nextBlock: string, prevBlock: string) => void) | undefined;
 }

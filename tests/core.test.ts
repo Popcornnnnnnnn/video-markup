@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   computeObjectContainRect,
+  formatCompactTime,
+  formatStrokesCoords,
   formatTimecode,
   normalizeClientPoint,
 } from "../src/core/geometry.js";
@@ -8,9 +10,10 @@ import {
   findMarkNearTime,
   formatMarksPromptBlock,
   replacePromptBlock,
+  syncPromptLine,
   VideoMarkupStore,
 } from "../src/core/store.js";
-import type { CapturedVideoFrame, DraftSyncAdapter } from "../src/core/types.js";
+import type { CapturedVideoFrame, DraftSyncAdapter, FreehandStroke } from "../src/core/types.js";
 
 const FAKE_FRAME: CapturedVideoFrame = {
   dataUrl: "data:image/png;base64,iVBORw0KGgo=",
@@ -19,13 +22,19 @@ const FAKE_FRAME: CapturedVideoFrame = {
   timecode: "00:02.15s",
 };
 
-describe("geometry", () => {
-  it("formats timecodes cleanly including edge values", () => {
+const makeFakeFile = (name = "clip_at_00-02.15s.png") =>
+  new File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" });
+
+describe("geometry & structured coordinates", () => {
+  it("formats timecodes and compact times cleanly including edge values", () => {
     expect(formatTimecode(0)).toBe("00:00.00s");
     expect(formatTimecode(2.15)).toBe("00:02.15s");
     expect(formatTimecode(125.4)).toBe("02:05.40s");
     expect(formatTimecode(-5)).toBe("00:00.00s");
     expect(formatTimecode(Number.NaN)).toBe("00:00.00s");
+    expect(formatCompactTime(0)).toBe("00:00");
+    expect(formatCompactTime(65.8)).toBe("01:05");
+    expect(formatCompactTime(-1)).toBe("00:00");
   });
 
   it("computes exact pillarboxed rect for 9:16 portrait video inside 16:9 box", () => {
@@ -52,10 +61,216 @@ describe("geometry", () => {
     const outside = normalizeClientPoint(100, 50, 100, 50, rect);
     expect(outside).toEqual({ x: 0, y: 0 });
   });
+
+  it("formats single-stroke and multi-stroke bounding box coordinates with clamping", () => {
+    const box1: FreehandStroke = {
+      id: "b1",
+      kind: "box",
+      points: [
+        { x: 0.68, y: 0.91 },
+        { x: 0.12, y: 0.74 },
+      ],
+    };
+    const box2: FreehandStroke = {
+      id: "b2",
+      kind: "box",
+      points: [
+        { x: 0.7, y: 0.1 },
+        { x: 1.2, y: 0.28 },
+      ],
+    };
+    const freehand: FreehandStroke = {
+      id: "f1",
+      kind: "freehand",
+      points: [
+        { x: 0.2, y: 0.3 },
+        { x: 0.15, y: 0.5 },
+        { x: 0.45, y: 0.42 },
+      ],
+    };
+
+    expect(formatStrokesCoords([])).toBe("");
+    expect(formatStrokesCoords([box1], "en")).toBe("(box 12%,74%→68%,91%)");
+    expect(formatStrokesCoords([box1], "zh")).toBe("(区域 12%,74%→68%,91%)");
+    expect(formatStrokesCoords([box1, box2], "en")).toBe(
+      "(#1 12%,74%→68%,91%; #2 70%,10%→100%,28%)",
+    );
+    expect(formatStrokesCoords([freehand], "en")).toBe("(box 15%,30%→45%,50%)");
+  });
 });
 
-describe("VideoMarkupStore & prompt sync", () => {
-  it("merges strokes within 0.2s window, updates notes in place, and undoes back to empty", () => {
+describe("per-line anchor prompt sync", () => {
+  it("preserves manual edits to other mark lines without duplicating blocks", () => {
+    const store = new VideoMarkupStore();
+    let prompt = "Please polish these moments:";
+    const adapter: DraftSyncAdapter = {
+      onUpsertImage: vi.fn(),
+      onRemoveImage: vi.fn(),
+      onSyncPromptLine: (update) => {
+        prompt = syncPromptLine(prompt, update);
+      },
+    };
+
+    const m1 = store.addStroke({
+      videoKey: "vid-anchor",
+      mediaName: "clip.mp4",
+      time: 1.0,
+      stroke: { id: "s1", kind: "box", points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+      baseFrame: FAKE_FRAME,
+      adapter,
+    });
+    expect(prompt).toBe(
+      "Please polish these moments:\n\n[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) (selected area)",
+    );
+
+    // User manually edits m1's line directly inside the composer textarea
+    prompt = prompt.replace("(selected area)", "My hand-written composer note!");
+
+    // Adding a second mark inserts chronologically and preserves m1's manual edit intact
+    const m2 = store.addStroke({
+      videoKey: "vid-anchor",
+      mediaName: "clip.mp4",
+      time: 3.5,
+      stroke: { id: "s2", kind: "box", points: [{ x: 0.5, y: 0.5 }, { x: 0.8, y: 0.9 }] },
+      baseFrame: FAKE_FRAME,
+      adapter,
+    });
+    expect(prompt).toBe(
+      [
+        "Please polish these moments:",
+        "",
+        "[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) My hand-written composer note!",
+        "[clip.mp4 @ 00:03.50s] (box 50%,50%→80%,90%) (selected area)",
+      ].join("\n"),
+    );
+
+    // Adding a second box on m2 updates ONLY m2's line to #1/#2 coords; m1 stays untouched
+    store.addStroke({
+      videoKey: "vid-anchor",
+      mediaName: "clip.mp4",
+      time: 3.55,
+      stroke: { id: "s3", kind: "box", points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] },
+      baseFrame: FAKE_FRAME,
+      adapter,
+    });
+    expect(prompt).toBe(
+      [
+        "Please polish these moments:",
+        "",
+        "[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) My hand-written composer note!",
+        "[clip.mp4 @ 00:03.50s] (#1 50%,50%→80%,90%; #2 10%,10%→20%,20%) (selected area)",
+      ].join("\n"),
+    );
+
+    // Editing m1's note matches via [clip.mp4 @ 00:01.00s] fallback prefix without duplicating
+    store.setNote({
+      videoKey: "vid-anchor",
+      markId: m1.id,
+      note: "Updated from rail",
+      adapter,
+    });
+    expect(prompt).toBe(
+      [
+        "Please polish these moments:",
+        "",
+        "[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) Updated from rail",
+        "[clip.mp4 @ 00:03.50s] (#1 50%,50%→80%,90%; #2 10%,10%→20%,20%) (selected area)",
+      ].join("\n"),
+    );
+
+    // Removing m2 leaves m1 and user intro intact
+    store.removeMark({ videoKey: "vid-anchor", markId: m2.id, adapter });
+    expect(prompt).toBe(
+      [
+        "Please polish these moments:",
+        "",
+        "[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) Updated from rail",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("bidirectional draft sync & clearVideo", () => {
+  it("reconciles only after async PNG render syncs and removes mark + prompt line when deleted externally", async () => {
+    let resolveRender!: (file: File | null) => void;
+    const renderFrame = vi.fn(
+      () =>
+        new Promise<File | null>((resolve) => {
+          resolveRender = resolve;
+        }),
+    );
+    const store = new VideoMarkupStore({ renderFrame });
+    let prompt = "Check this clip:";
+    const presentImages = new Set<string>();
+
+    const adapter: DraftSyncAdapter = {
+      onUpsertImage: (imageId) => {
+        presentImages.add(imageId);
+      },
+      onRemoveImage: (imageId) => {
+        presentImages.delete(imageId);
+      },
+      onSyncPromptLine: (update) => {
+        prompt = syncPromptLine(prompt, update);
+      },
+    };
+
+    const mark = store.addStroke({
+      videoKey: "vid-bi",
+      mediaName: "clip.mp4",
+      time: 2.15,
+      stroke: { id: "s1", kind: "box", points: [{ x: 0.1, y: 0.2 }, { x: 0.5, y: 0.6 }] },
+      baseFrame: FAKE_FRAME,
+      adapter,
+    });
+
+    // Before async PNG render finishes, mark is NOT in syncedImageIds -> reconcile must NOT drop it
+    expect(store.isImageSynced(mark.imageId)).toBe(false);
+    const earlyRemoved = store.reconcileExternalImages("vid-bi", new Set(), adapter);
+    expect(earlyRemoved).toHaveLength(0);
+    expect(store.getMarks("vid-bi")).toHaveLength(1);
+
+    // Complete async render -> mark becomes synced
+    resolveRender(makeFakeFile());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(store.isImageSynced(mark.imageId)).toBe(true);
+    expect(presentImages.has(mark.imageId)).toBe(true);
+
+    // Simulate user clicking × on the draft thumbnail externally
+    presentImages.delete(mark.imageId);
+    const removed = store.reconcileExternalImages("vid-bi", presentImages, adapter);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]!.id).toBe(mark.id);
+    expect(store.getMarks("vid-bi")).toHaveLength(0);
+    expect(store.isImageSynced(mark.imageId)).toBe(false);
+    expect(prompt).toBe("Check this clip:");
+  });
+
+  it("resets marks cleanly on clearVideo (simulate send)", () => {
+    const store = new VideoMarkupStore();
+    store.addStroke({
+      videoKey: "vid-clear",
+      mediaName: "clip.mp4",
+      time: 1.5,
+      stroke: { id: "s1", kind: "box", points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] },
+      baseFrame: FAKE_FRAME,
+    });
+    store.addStroke({
+      videoKey: "vid-clear",
+      mediaName: "clip.mp4",
+      time: 4.0,
+      stroke: { id: "s2", kind: "freehand", points: [{ x: 0.2, y: 0.2 }, { x: 0.3, y: 0.35 }, { x: 0.5, y: 0.4 }] },
+      baseFrame: FAKE_FRAME,
+    });
+    expect(store.getMarks("vid-clear")).toHaveLength(2);
+    store.clearVideo("vid-clear");
+    expect(store.getMarks("vid-clear")).toHaveLength(0);
+  });
+});
+
+describe("VideoMarkupStore legacy block adapter & freehand/box strokes", () => {
+  it("supports mixed box & freehand strokes on the same frame and legacy onSyncPromptBlock", () => {
     const store = new VideoMarkupStore();
     let prompt = "Please fix these issues:";
     const removedImages: string[] = [];
@@ -71,40 +286,55 @@ describe("VideoMarkupStore & prompt sync", () => {
       videoKey: "vid-1",
       mediaName: "clip.mp4",
       time: 2.15,
-      stroke: { id: "s1", points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] },
+      stroke: { id: "s1", kind: "box", points: [{ x: 0.1, y: 0.1 }, { x: 0.4, y: 0.4 }] },
       baseFrame: FAKE_FRAME,
       adapter,
     });
     expect(store.getMarks("vid-1")).toHaveLength(1);
-    expect(prompt).toBe("Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (selected area)");
+    expect(prompt).toBe(
+      "Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (box 10%,10%→40%,40%) (selected area)",
+    );
 
-    // Second stroke at 2.25s merges into the same mark
+    // Second stroke (freehand) within 0.2s merges into the same mark
     const m2 = store.addStroke({
       videoKey: "vid-1",
       mediaName: "clip.mp4",
       time: 2.25,
-      stroke: { id: "s2", points: [{ x: 0.5, y: 0.5 }, { x: 0.8, y: 0.8 }] },
+      stroke: {
+        id: "s2",
+        kind: "freehand",
+        points: [
+          { x: 0.5, y: 0.5 },
+          { x: 0.65, y: 0.7 },
+          { x: 0.8, y: 0.8 },
+        ],
+      },
       baseFrame: FAKE_FRAME,
       adapter,
     });
     expect(m2.id).toBe(m1.id);
-    expect(store.getMarks("vid-1")[0]!.strokes).toHaveLength(2);
+    expect(store.getMarks("vid-1")[0]!.strokes.map((s) => s.kind)).toEqual(["box", "freehand"]);
 
-    // Note edit updates in place without touching user's own text
+    // Note edit updates in place with multi-stroke numbered coords
     store.setNote({
       videoKey: "vid-1",
       markId: m1.id,
       note: "Make title bigger",
       adapter,
     });
-    expect(prompt).toBe("Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] Make title bigger");
+    expect(prompt).toBe(
+      "Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (#1 10%,10%→40%,40%; #2 50%,50%→80%,80%) Make title bigger",
+    );
 
-    // Undo #1 removes s2, keeps mark
+    // Undo #1 removes freehand stroke, reverts coords to single box
     const u1 = store.undoLastStroke({ videoKey: "vid-1", preferredMarkId: m1.id, adapter });
     expect(u1).toEqual({ undoneTimecode: "00:02.15s", removedMark: false });
     expect(store.getMarks("vid-1")[0]!.strokes).toHaveLength(1);
+    expect(prompt).toBe(
+      "Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (box 10%,10%→40%,40%) Make title bigger",
+    );
 
-    // Undo #2 removes s1 and cleans up mark, image, and prompt block
+    // Undo #2 removes box stroke and cleans up mark, image, and prompt block
     const u2 = store.undoLastStroke({ videoKey: "vid-1", preferredMarkId: m1.id, adapter });
     expect(u2).toEqual({ undoneTimecode: "00:02.15s", removedMark: true });
     expect(store.getMarks("vid-1")).toHaveLength(0);
@@ -133,7 +363,10 @@ describe("VideoMarkupStore & prompt sync", () => {
     expect(findMarkNearTime(marks, 1.3)?.time).toBe(1.2);
     expect(findMarkNearTime(marks, 5.0)).toBeNull();
     expect(formatMarksPromptBlock("demo.mp4", marks)).toBe(
-      "[demo.mp4 @ 00:01.20s] (selected area)\n[demo.mp4 @ 00:09.50s] (selected area)",
+      [
+        "[demo.mp4 @ 00:01.20s] (box 30%,30%→40%,40%) (selected area)",
+        "[demo.mp4 @ 00:09.50s] (box 10%,10%→20%,20%) (selected area)",
+      ].join("\n"),
     );
   });
 });

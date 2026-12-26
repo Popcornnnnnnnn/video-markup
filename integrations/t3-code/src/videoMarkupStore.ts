@@ -25,6 +25,14 @@ export interface VideoMarkupMark {
   readonly note: string;
   readonly baseFrame: CapturedMediaFrame;
   readonly updatedAt: number;
+  readonly lastPromptLine?: string | undefined;
+}
+
+export interface PromptLineSyncUpdate {
+  readonly prevLine: string | null;
+  readonly prevPrefix: string | null;
+  readonly nextLine: string | null;
+  readonly mediaName: string;
 }
 
 interface VideoMarkupBucket {
@@ -32,7 +40,12 @@ interface VideoMarkupBucket {
   readonly videoKey: string;
   readonly mediaName: string;
   readonly marks: ReadonlyArray<VideoMarkupMark>;
-  lastPromptBlock: string;
+}
+
+interface BadgeAnchor {
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
 }
 
 export const MARK_TIME_MERGE_WINDOW_SEC = 0.2;
@@ -41,9 +54,123 @@ const EMPTY_MARKS: ReadonlyArray<VideoMarkupMark> = [];
 const buckets = new Map<string, VideoMarkupBucket>();
 const listeners = new Set<() => void>();
 const syncSeqByMarkId = new Map<string, number>();
+const syncedImageIds = new Set<string>();
+let reconcilingExternal = false;
 
 function emit() {
   for (const listener of listeners) listener();
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.max(0, Math.min(1, value)) * 100);
+}
+
+export function formatStrokesCoords(
+  strokes: ReadonlyArray<FreehandStroke>,
+  locale: "zh" | "en" = "en",
+): string {
+  const boundsList: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  for (const stroke of strokes) {
+    if (stroke.points.length < 2) continue;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const pt of stroke.points) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+    boundsList.push({
+      x1: clampPercent(minX),
+      y1: clampPercent(minY),
+      x2: clampPercent(maxX),
+      y2: clampPercent(maxY),
+    });
+  }
+  if (boundsList.length === 0) return "";
+  if (boundsList.length === 1) {
+    const b = boundsList[0]!;
+    const label = locale === "zh" ? "区域" : "box";
+    return `(${label} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`;
+  }
+  return `(${boundsList.map((b, i) => `#${i + 1} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%`).join("; ")})`;
+}
+
+export function formatMarkPromptLine(
+  mediaName: string,
+  mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note">,
+  emptyLabel = "(selected area)",
+  locale: "zh" | "en" = "en",
+): string {
+  const coords = formatStrokesCoords(mark.strokes, locale);
+  const note = mark.note.trim() || emptyLabel;
+  return coords
+    ? `[${mediaName} @ ${mark.timecode}] ${coords} ${note}`
+    : `[${mediaName} @ ${mark.timecode}] ${note}`;
+}
+
+function extractTimecodeFromLine(line: string, mediaPrefix: string): string | null {
+  const trimmed = line.trimStart();
+  if (!trimmed.startsWith(mediaPrefix)) return null;
+  const closeIdx = trimmed.indexOf("]", mediaPrefix.length);
+  if (closeIdx === -1) return null;
+  return trimmed.slice(mediaPrefix.length, closeIdx);
+}
+
+export function syncPromptLine(
+  existingPrompt: string,
+  update: PromptLineSyncUpdate,
+): string {
+  const lines = existingPrompt.length > 0 ? existingPrompt.split("\n") : [];
+  let matchIdx = -1;
+
+  if (update.prevLine) {
+    const trimmedPrev = update.prevLine.trim();
+    matchIdx = lines.findIndex((line) => line === update.prevLine || line.trim() === trimmedPrev);
+  }
+  if (matchIdx === -1 && update.prevPrefix) {
+    const prefix = update.prevPrefix;
+    matchIdx = lines.findIndex((line) => line.trimStart().startsWith(prefix));
+  }
+
+  if (matchIdx !== -1) {
+    if (update.nextLine) {
+      lines[matchIdx] = update.nextLine;
+      return lines.join("\n");
+    }
+    lines.splice(matchIdx, 1);
+    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  if (!update.nextLine) return existingPrompt;
+
+  const mediaPrefix = `[${update.mediaName} @ `;
+  const nextTimecode = extractTimecodeFromLine(update.nextLine, mediaPrefix);
+  const matchingIndices: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.trimStart().startsWith(mediaPrefix)) matchingIndices.push(i);
+  }
+  if (matchingIndices.length > 0) {
+    if (nextTimecode !== null) {
+      for (const idx of matchingIndices) {
+        const lineTc = extractTimecodeFromLine(lines[idx]!, mediaPrefix);
+        if (lineTc !== null && lineTc > nextTimecode) {
+          lines.splice(idx, 0, update.nextLine);
+          return lines.join("\n");
+        }
+      }
+    }
+    const lastIdx = matchingIndices[matchingIndices.length - 1]!;
+    lines.splice(lastIdx + 1, 0, update.nextLine);
+    return lines.join("\n");
+  }
+
+  return existingPrompt.trim()
+    ? `${existingPrompt.trimEnd()}\n\n${update.nextLine}`
+    : update.nextLine;
 }
 
 export function buildVideoMarkupKey(input: {
@@ -79,7 +206,6 @@ function ensureBucket(
     videoKey,
     mediaName,
     marks: EMPTY_MARKS,
-    lastPromptBlock: "",
   };
   buckets.set(key, created);
   return created;
@@ -131,6 +257,7 @@ export function drawMarkupStrokes(
   const scale = Math.max(0.9, Math.min(2.4, Math.min(width, height) / 480));
   const coreWidth = Math.max(3, 3.6 * scale);
   const haloWidth = coreWidth + Math.max(2.4, 3 * scale);
+  const badgeAnchors: BadgeAnchor[] = [];
 
   ctx.save();
   ctx.lineCap = "round";
@@ -147,6 +274,7 @@ export function drawMarkupStrokes(
       const bw = Math.abs(end.x - start.x);
       const bh = Math.abs(end.y - start.y);
       if (bw < 2 && bh < 2) continue;
+      badgeAnchors.push({ label: String(badgeAnchors.length + 1), x, y });
       const radius = Math.min(8 * scale, bw / 4, bh / 4);
       const traceBox = () => {
         ctx.beginPath();
@@ -173,6 +301,12 @@ export function drawMarkupStrokes(
       continue;
     }
 
+    badgeAnchors.push({
+      label: String(badgeAnchors.length + 1),
+      x: pts[0]!.x,
+      y: pts[0]!.y,
+    });
+
     const trace = () => {
       ctx.beginPath();
       ctx.moveTo(pts[0]!.x, pts[0]!.y);
@@ -198,6 +332,36 @@ export function drawMarkupStrokes(
     trace();
     ctx.stroke();
   }
+
+  if (badgeAnchors.length >= 2) {
+    const r = Math.max(9.5, 10.5 * scale);
+    const pad = r + 2.5 * scale;
+    const fontSize = Math.round(11.5 * scale);
+    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    for (const anchor of badgeAnchors) {
+      const cx = Math.max(pad, Math.min(width - pad, anchor.x));
+      const cy = Math.max(pad, Math.min(height - pad, anchor.y));
+
+      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+      ctx.shadowBlur = 4 * scale;
+      ctx.fillStyle = "#ff3b30";
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = Math.max(1.8, 2 * scale);
+      ctx.stroke();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(anchor.label, cx, cy + 0.5 * scale);
+    }
+  }
+
   ctx.restore();
 }
 
@@ -253,41 +417,13 @@ export async function renderMarkedFramePng(
   return new File([blob], fileName, { type: "image/png" });
 }
 
-function formatVideoPromptBlock(
-  mediaName: string,
-  marks: ReadonlyArray<VideoMarkupMark>,
-): string {
-  if (marks.length === 0) return "";
-  return [...marks]
-    .sort((a, b) => a.time - b.time)
-    .map((m) => {
-      const note = m.note.trim();
-      return note
-        ? `[${mediaName} @ ${m.timecode}] ${note}`
-        : `[${mediaName} @ ${m.timecode}] (selected area)`;
-    })
-    .join("\n");
-}
-
-function syncPromptToDraft(bucket: VideoMarkupBucket) {
-  if (!bucket.threadKey) return;
-  const target = parseScopedThreadKey(bucket.threadKey);
+function syncPromptLineToDraft(threadKey: string | null, update: PromptLineSyncUpdate) {
+  if (!threadKey) return;
+  const target = parseScopedThreadKey(threadKey);
   if (!target) return;
   const store = useComposerDraftStore.getState();
-  const existing = store.draftsByThreadKey[bucket.threadKey]?.prompt ?? "";
-  const nextBlock = formatVideoPromptBlock(bucket.mediaName, bucket.marks);
-  const prevBlock = bucket.lastPromptBlock;
-
-  let nextPrompt: string;
-  if (prevBlock && existing.includes(prevBlock)) {
-    nextPrompt = existing.replace(prevBlock, nextBlock).replace(/\n{3,}/g, "\n\n").trim();
-  } else if (nextBlock) {
-    nextPrompt = existing.trim() ? `${existing.trimEnd()}\n\n${nextBlock}` : nextBlock;
-  } else {
-    nextPrompt = existing;
-  }
-
-  bucket.lastPromptBlock = nextBlock;
+  const existing = store.draftsByThreadKey[threadKey]?.prompt ?? "";
+  const nextPrompt = syncPromptLine(existing, update);
   if (nextPrompt !== existing) {
     store.setPrompt(target, nextPrompt);
   }
@@ -331,6 +467,7 @@ async function syncMarkImageToDraft(
       file,
     });
   }
+  syncedImageIds.add(mark.imageId);
 }
 
 function removeMarkImageFromDraft(threadKey: string | null, imageId: string) {
@@ -340,6 +477,73 @@ function removeMarkImageFromDraft(threadKey: string | null, imageId: string) {
   releaseAttachmentUpload(imageId);
   useComposerDraftStore.getState().removeImage(target, imageId);
 }
+
+/**
+ * Bidirectional draft sync: reconciles synced marks against the external composer
+ * draft's current image set. Any mark whose rendered PNG was already synced and
+ * then deleted externally (or cleared on send) is removed along with its prompt line.
+ */
+export function reconcileExternalImages(
+  threadKey: string | null | undefined,
+  videoKey: string,
+  presentImageIds: ReadonlySet<string>,
+): void {
+  const key = bucketId(threadKey, videoKey);
+  const bucket = buckets.get(key);
+  if (!bucket || bucket.marks.length === 0) return;
+
+  const removed: VideoMarkupMark[] = [];
+  const remaining: VideoMarkupMark[] = [];
+  for (const mark of bucket.marks) {
+    if (syncedImageIds.has(mark.imageId) && !presentImageIds.has(mark.imageId)) {
+      removed.push(mark);
+      syncedImageIds.delete(mark.imageId);
+      syncSeqByMarkId.delete(mark.id);
+    } else {
+      remaining.push(mark);
+    }
+  }
+  if (removed.length === 0) return;
+
+  buckets.set(key, { ...bucket, marks: remaining });
+  for (const mark of removed) {
+    syncPromptLineToDraft(bucket.threadKey, {
+      prevLine: mark.lastPromptLine ?? null,
+      prevPrefix: `[${bucket.mediaName} @ ${mark.timecode}]`,
+      nextLine: null,
+      mediaName: bucket.mediaName,
+    });
+  }
+  emit();
+}
+
+export function clearVideo(threadKey: string | null | undefined, videoKey: string): void {
+  const key = bucketId(threadKey, videoKey);
+  const bucket = buckets.get(key);
+  if (!bucket) return;
+  for (const mark of bucket.marks) {
+    syncedImageIds.delete(mark.imageId);
+    syncSeqByMarkId.delete(mark.id);
+  }
+  buckets.delete(key);
+  emit();
+}
+
+// Keep T3 Code's composer draft and video marks bidirectionally synchronized.
+useComposerDraftStore.subscribe((state) => {
+  if (reconcilingExternal || buckets.size === 0) return;
+  reconcilingExternal = true;
+  try {
+    for (const bucket of [...buckets.values()]) {
+      if (!bucket.threadKey || bucket.marks.length === 0) continue;
+      const draft = state.draftsByThreadKey[bucket.threadKey];
+      const presentIds = new Set((draft?.images ?? []).map((img) => img.id));
+      reconcileExternalImages(bucket.threadKey, bucket.videoKey, presentIds);
+    }
+  } finally {
+    reconcilingExternal = false;
+  }
+});
 
 export function addVideoMarkupStroke(input: {
   readonly threadKey: string | null | undefined;
@@ -355,17 +559,25 @@ export function addVideoMarkupStroke(input: {
   const now = Date.now();
   let updatedMark: VideoMarkupMark;
   let nextMarks: ReadonlyArray<VideoMarkupMark>;
+  let prevLine: string | null = null;
+  let prevPrefix: string | null = null;
 
   if (existing) {
-    updatedMark = {
+    prevLine = existing.lastPromptLine ?? null;
+    prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
+    const candidate: VideoMarkupMark = {
       ...existing,
       strokes: [...existing.strokes, input.stroke],
       updatedAt: now,
     };
+    updatedMark = {
+      ...candidate,
+      lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
+    };
     nextMarks = bucket.marks.map((m) => (m.id === existing.id ? updatedMark : m));
   } else {
     const id = `vmark-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    updatedMark = {
+    const candidate: VideoMarkupMark = {
       id,
       imageId: `t3-vmark-${id}`,
       time: input.time,
@@ -375,12 +587,21 @@ export function addVideoMarkupStroke(input: {
       baseFrame: input.baseFrame,
       updatedAt: now,
     };
+    updatedMark = {
+      ...candidate,
+      lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
+    };
     nextMarks = [...bucket.marks, updatedMark].sort((a, b) => a.time - b.time);
   }
 
   const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
   buckets.set(bucketId(input.threadKey, input.videoKey), nextBucket);
-  syncPromptToDraft(nextBucket);
+  syncPromptLineToDraft(nextBucket.threadKey, {
+    prevLine,
+    prevPrefix,
+    nextLine: updatedMark.lastPromptLine ?? null,
+    mediaName: nextBucket.mediaName,
+  });
   emit();
   void syncMarkImageToDraft(nextBucket, updatedMark, input.onAttachFallback);
   return updatedMark;
@@ -395,12 +616,24 @@ export function setVideoMarkupNote(input: {
   const key = bucketId(input.threadKey, input.videoKey);
   const bucket = buckets.get(key);
   if (!bucket) return;
-  const nextMarks = bucket.marks.map((m) =>
-    m.id === input.markId ? { ...m, note: input.note, updatedAt: Date.now() } : m,
-  );
+  const existing = bucket.marks.find((m) => m.id === input.markId);
+  if (!existing) return;
+  const prevLine = existing.lastPromptLine ?? null;
+  const prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
+  const candidate: VideoMarkupMark = { ...existing, note: input.note, updatedAt: Date.now() };
+  const updatedMark: VideoMarkupMark = {
+    ...candidate,
+    lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
+  };
+  const nextMarks = bucket.marks.map((m) => (m.id === input.markId ? updatedMark : m));
   const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
   buckets.set(key, nextBucket);
-  syncPromptToDraft(nextBucket);
+  syncPromptLineToDraft(nextBucket.threadKey, {
+    prevLine,
+    prevPrefix,
+    nextLine: updatedMark.lastPromptLine ?? null,
+    mediaName: nextBucket.mediaName,
+  });
   emit();
 }
 
@@ -414,24 +647,32 @@ export function nudgeVideoMarkupFrame(input: {
   const key = bucketId(input.threadKey, input.videoKey);
   const bucket = buckets.get(key);
   if (!bucket) return;
-  let updatedMark: VideoMarkupMark | null = null;
+  const existing = bucket.marks.find((m) => m.id === input.markId);
+  if (!existing) return;
+  const prevLine = existing.lastPromptLine ?? null;
+  const prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
+  const candidate: VideoMarkupMark = {
+    ...existing,
+    time: input.time,
+    timecode: formatTimecode(input.time),
+    baseFrame: input.baseFrame,
+    updatedAt: Date.now(),
+  };
+  const updatedMark: VideoMarkupMark = {
+    ...candidate,
+    lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
+  };
   const nextMarks = bucket.marks
-    .map((m) => {
-      if (m.id !== input.markId) return m;
-      updatedMark = {
-        ...m,
-        time: input.time,
-        timecode: formatTimecode(input.time),
-        baseFrame: input.baseFrame,
-        updatedAt: Date.now(),
-      };
-      return updatedMark;
-    })
+    .map((m) => (m.id === input.markId ? updatedMark : m))
     .sort((a, b) => a.time - b.time);
-  if (!updatedMark) return;
   const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
   buckets.set(key, nextBucket);
-  syncPromptToDraft(nextBucket);
+  syncPromptLineToDraft(nextBucket.threadKey, {
+    prevLine,
+    prevPrefix,
+    nextLine: updatedMark.lastPromptLine ?? null,
+    mediaName: nextBucket.mediaName,
+  });
   emit();
   void syncMarkImageToDraft(nextBucket, updatedMark);
 }
@@ -449,8 +690,15 @@ export function removeVideoMarkupMark(input: {
   const nextMarks = bucket.marks.filter((m) => m.id !== input.markId);
   const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
   buckets.set(key, nextBucket);
+  syncedImageIds.delete(target.imageId);
+  syncSeqByMarkId.delete(target.id);
   removeMarkImageFromDraft(nextBucket.threadKey, target.imageId);
-  syncPromptToDraft(nextBucket);
+  syncPromptLineToDraft(nextBucket.threadKey, {
+    prevLine: target.lastPromptLine ?? null,
+    prevPrefix: `[${bucket.mediaName} @ ${target.timecode}]`,
+    nextLine: null,
+    mediaName: nextBucket.mediaName,
+  });
   emit();
 }
 
@@ -479,15 +727,26 @@ export function undoVideoMarkupStroke(input: {
     return { undoneTimecode: target.timecode, removedMark: true };
   }
 
-  const updatedMark: VideoMarkupMark = {
+  const prevLine = target.lastPromptLine ?? null;
+  const prevPrefix = `[${bucket.mediaName} @ ${target.timecode}]`;
+  const candidate: VideoMarkupMark = {
     ...target,
     strokes: target.strokes.slice(0, -1),
     updatedAt: Date.now(),
   };
+  const updatedMark: VideoMarkupMark = {
+    ...candidate,
+    lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
+  };
   const nextMarks = bucket.marks.map((m) => (m.id === target.id ? updatedMark : m));
   const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
   buckets.set(key, nextBucket);
-  syncPromptToDraft(nextBucket);
+  syncPromptLineToDraft(nextBucket.threadKey, {
+    prevLine,
+    prevPrefix,
+    nextLine: updatedMark.lastPromptLine ?? null,
+    mediaName: nextBucket.mediaName,
+  });
   emit();
   void syncMarkImageToDraft(nextBucket, updatedMark);
   return { undoneTimecode: target.timecode, removedMark: false };

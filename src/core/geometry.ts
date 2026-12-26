@@ -1,10 +1,73 @@
-import type { ContentRect, MarkupPoint } from "./types.js";
+import type { ContentRect, FreehandStroke, MarkupPoint } from "./types.js";
 
 export function formatTimecode(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00.00s";
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(2).padStart(5, "0")}s`;
+}
+
+export function formatCompactTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.round(Math.max(0, Math.min(1, value)) * 100);
+}
+
+export interface StrokePercentBounds {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+
+export function computeStrokePercentBounds(stroke: FreehandStroke): StrokePercentBounds | null {
+  if (stroke.points.length < 2) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of stroke.points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return {
+    x1: clampPercent(minX),
+    y1: clampPercent(minY),
+    x2: clampPercent(maxX),
+    y2: clampPercent(maxY),
+  };
+}
+
+/**
+ * Formats normalized stroke bounding boxes into concise percentage coordinates
+ * for AI models, automatically matching numbered PNG badges when >= 2 strokes exist.
+ */
+export function formatStrokesCoords(
+  strokes: ReadonlyArray<FreehandStroke>,
+  locale: "zh" | "en" = "en",
+): string {
+  const boundsList: StrokePercentBounds[] = [];
+  for (const stroke of strokes) {
+    const b = computeStrokePercentBounds(stroke);
+    if (b) boundsList.push(b);
+  }
+  if (boundsList.length === 0) return "";
+  if (boundsList.length === 1) {
+    const b = boundsList[0]!;
+    const label = locale === "zh" ? "区域" : "box";
+    return `(${label} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`;
+  }
+  const parts = boundsList.map((b, idx) => `#${idx + 1} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%`);
+  return `(${parts.join("; ")})`;
 }
 
 /**

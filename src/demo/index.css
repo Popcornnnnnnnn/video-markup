@@ -103,11 +103,15 @@ body {
   left: 0;
   right: 0;
   top: 0;
-  bottom: 46px;
+  bottom: 40px;
   z-index: 11;
   touch-action: none;
   user-select: none;
   cursor: default;
+}
+
+.vm-gesture.vm-gesture-full {
+  bottom: 0;
 }
 
 .vm-gesture.vm-drawing {
@@ -162,6 +166,97 @@ body {
   background: rgba(0, 0, 0, 0.84);
 }
 
+/* Slim custom dark control bar strictly below video in expanded/fullscreen */
+.vm-controls {
+  margin-top: 8px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(20, 20, 24, 0.94);
+  color: #f4f4f5;
+  backdrop-filter: blur(10px);
+}
+
+.vm-fullscreen .vm-controls {
+  max-width: 760px;
+}
+
+.vm-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.9);
+  cursor: pointer;
+}
+
+.vm-ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.vm-ctrl-speed {
+  height: 24px;
+  min-width: 36px;
+  padding: 0 6px;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f4f5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-ctrl-speed:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.vm-ctrl-time {
+  flex-shrink: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: rgba(228, 228, 231, 0.8);
+  white-space: nowrap;
+}
+
+.vm-scrub {
+  position: relative;
+  flex: 1;
+  min-width: 60px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+
+.vm-scrub-bg {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+}
+
+.vm-scrub-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.88);
+}
+
 .vm-rail {
   margin-top: 8px;
   display: flex;
@@ -176,7 +271,7 @@ body {
 }
 
 .vm-fullscreen .vm-rail {
-  max-width: 640px;
+  max-width: 760px;
   background: rgba(24, 24, 27, 0.92);
   border-color: rgba(255, 255, 255, 0.14);
   color: #f4f4f5;
@@ -212,6 +307,7 @@ body {
   background: #ff3b30;
   cursor: pointer;
   transition: transform 0.15s ease;
+  z-index: 2;
 }
 
 .vm-dot:hover {
@@ -227,8 +323,63 @@ body {
 .vm-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-height: 28px;
+}
+
+.vm-switcher {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  padding: 1px;
+}
+
+.vm-fullscreen .vm-switcher {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.vm-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.vm-switch-btn:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.vm-fullscreen .vm-switch-btn {
+  color: rgba(244, 244, 245, 0.8);
+}
+
+.vm-fullscreen .vm-switch-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.vm-switch-count {
+  padding: 0 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.vm-fullscreen .vm-switch-count {
+  color: #f4f4f5;
 }
 
 .vm-timecode {
@@ -275,6 +426,7 @@ body {
   justify-content: center;
   width: 26px;
   height: 26px;
+  flex-shrink: 0;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -330,7 +482,7 @@ body {
 
 /* Demo shell */
 .demo-shell {
-  max-width: 960px;
+  max-width: 1020px;
   margin: 0 auto;
   padding: 28px 20px 56px;
   display: flex;
@@ -340,10 +492,16 @@ body {
 
 .demo-header {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-wrap: nowrap;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
+}
+
+@media (max-width: 640px) {
+  .demo-header {
+    flex-wrap: wrap;
+  }
 }
 
 .demo-badge {
@@ -369,12 +527,14 @@ body {
 
 .demo-subtitle {
   margin: 0;
+  max-width: 720px;
   font-size: 14px;
   color: var(--muted);
 }
 
 .demo-controls {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
 }
@@ -393,6 +553,27 @@ body {
 
 .demo-btn:hover {
   background: var(--surface-subtle);
+}
+
+.demo-btn-sm {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.demo-btn-sm:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.demo-btn-sm:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .demo-grid {
@@ -425,6 +606,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.demo-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .draft-thumbs {
@@ -435,8 +624,8 @@ body {
 
 .draft-thumb {
   position: relative;
-  width: 96px;
-  height: 60px;
+  width: 112px;
+  height: 68px;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -450,9 +639,38 @@ body {
   display: block;
 }
 
+.draft-thumb-remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(9, 9, 11, 0.78);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.draft-thumb:hover .draft-thumb-remove,
+.draft-thumb:focus-within .draft-thumb-remove {
+  opacity: 1;
+}
+
+.draft-thumb-remove:hover {
+  background: #ef4444;
+  border-color: #ef4444;
+}
+
 .draft-textarea {
   width: 100%;
-  min-height: 120px;
+  min-height: 150px;
   resize: vertical;
   border-radius: 10px;
   border: 1px solid var(--border);
@@ -461,16 +679,22 @@ body {
   padding: 10px 12px;
   font-family: inherit;
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   outline: none;
 }
 
 .demo-tips {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   font-size: 12px;
   color: var(--muted);
+}
+
+@media (max-width: 600px) {
+  .demo-tips {
+    grid-template-columns: 1fr;
+  }
 }
 
 .demo-tip {

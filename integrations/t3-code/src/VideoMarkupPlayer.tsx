@@ -6,7 +6,20 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { CheckIcon, ExpandIcon, Maximize2Icon, Minimize2Icon, Trash2Icon, Undo2Icon } from "lucide-react";
+import {
+  CheckIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ExpandIcon,
+  Maximize2Icon,
+  Minimize2Icon,
+  PauseIcon,
+  PlayIcon,
+  Trash2Icon,
+  Undo2Icon,
+  Volume2Icon,
+  VolumeXIcon,
+} from "lucide-react";
 import { MediaVideoPlayer } from "../../components/media/MediaVideoPlayer";
 import type { MediaActionSource } from "../../components/media/MediaActions";
 import { cn } from "../../lib/utils";
@@ -31,7 +44,11 @@ import {
 } from "./videoMarkupStore";
 
 const DRAG_THRESHOLD_PX = 6;
-const FRAME_STEP_SEC = 1 / 25;
+const FRAME_STEP_SEC = 1 / 30;
+const SHIFT_FRAME_STEP_SEC = 0.25;
+const NUDGE_DEBOUNCE_MS = 120;
+const FREEHAND_MIN_DIST = 0.0025;
+const SPEED_STEPS = [1, 1.25, 1.5, 2] as const;
 const ENABLED_STORAGE_KEY = "t3-video-markup-enabled";
 const HINT_STORAGE_KEY = "t3-video-markup-hint-seen-v1";
 
@@ -40,6 +57,14 @@ interface ContentRect {
   readonly top: number;
   readonly width: number;
   readonly height: number;
+}
+
+function formatCompactTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function isVideoMarkupEnabled(): boolean {
@@ -138,12 +163,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
+  const scrubRef = useRef<HTMLDivElement>(null);
 
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const [contentRect, setContentRect] = useState<ContentRect>({ left: 0, top: 0, width: 0, height: 0 });
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
   const [isDrawing, setIsDrawing] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -158,9 +186,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     startPt: MarkupPoint;
     pressTime: number;
     wasPlaying: boolean;
+    freehand: boolean;
     drawing: boolean;
   } | null>(null);
+  const scrubbingPointerIdRef = useRef<number | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const nudgeTimerRef = useRef<number | null>(null);
+  const nudgingMarkIdRef = useRef<string | null>(null);
+
+  const isExpanded = props.mode === "expanded" || isFullscreen;
 
   const flashNotice = useCallback((text: string) => {
     setStatusNotice(text);
@@ -171,9 +205,18 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }, 1800);
   }, []);
 
+  const clearPendingNudge = useCallback(() => {
+    if (nudgeTimerRef.current !== null) {
+      window.clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = null;
+    }
+    nudgingMarkIdRef.current = null;
+  }, []);
+
   useEffect(
     () => () => {
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+      if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
     },
     [],
   );
@@ -191,18 +234,34 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     return () => observer.disconnect();
   }, [props.src]);
 
+  // Hide native `<video controls>` in expanded/fullscreen so bottom subtitles have zero blind zone.
+  useEffect(() => {
+    if (!videoEl || !enabled) return;
+    videoEl.controls = !isExpanded;
+    return () => {
+      videoEl.controls = true;
+    };
+  }, [enabled, isExpanded, videoEl]);
+
   useEffect(() => {
     if (!videoEl) return;
     const updateMetrics = () => {
       setContentRect(getVideoContentRect(videoEl));
       if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) setDuration(videoEl.duration);
+      setIsMuted(videoEl.muted);
+      setPlaybackRate(videoEl.playbackRate || 1);
     };
     const onTime = () => setCurrentTime(videoEl.currentTime);
-    const onPlay = () => setIsPlaying(true);
+    const onPlay = () => {
+      clearPendingNudge();
+      setIsPlaying(true);
+    };
     const onPause = () => {
       setIsPlaying(false);
       setCurrentTime(videoEl.currentTime);
     };
+    const onVolume = () => setIsMuted(videoEl.muted);
+    const onRate = () => setPlaybackRate(videoEl.playbackRate || 1);
 
     updateMetrics();
     setCurrentTime(videoEl.currentTime);
@@ -216,6 +275,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     videoEl.addEventListener("play", onPlay);
     videoEl.addEventListener("pause", onPause);
     videoEl.addEventListener("ended", onPause);
+    videoEl.addEventListener("volumechange", onVolume);
+    videoEl.addEventListener("ratechange", onRate);
 
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateMetrics) : null;
     ro?.observe(videoEl);
@@ -228,12 +289,19 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       videoEl.removeEventListener("play", onPlay);
       videoEl.removeEventListener("pause", onPause);
       videoEl.removeEventListener("ended", onPause);
+      videoEl.removeEventListener("volumechange", onVolume);
+      videoEl.removeEventListener("ratechange", onRate);
       ro?.disconnect();
     };
-  }, [videoEl]);
+  }, [clearPendingNudge, videoEl]);
+
+  const nudgingMark =
+    !isPlaying && nudgingMarkIdRef.current
+      ? marks.find((m) => m.id === nudgingMarkIdRef.current) ?? null
+      : null;
 
   const activeMark: VideoMarkupMark | null = !isPlaying
-    ? findMarkNearTime(marks, currentTime, 0.25)
+    ? (nudgingMark ?? findMarkNearTime(marks, currentTime, 0.25))
     : null;
 
   const paintCanvas = useCallback(
@@ -300,26 +368,40 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       preferredMarkId: activeMark?.id,
     });
     if (!result) return false;
+    if (result.removedMark) clearPendingNudge();
     if (isPlaying) flashNotice(`Undid mark at ${result.undoneTimecode}`);
     return true;
-  }, [activeMark?.id, flashNotice, isPlaying, paintCanvas, props.threadKey, videoKey]);
+  }, [activeMark?.id, clearPendingNudge, flashNotice, isPlaying, paintCanvas, props.threadKey, videoKey]);
 
   const handleNudgeFrame = useCallback(
-    async (deltaSec: number) => {
+    (deltaSec: number) => {
       if (!videoEl || !activeMark || isPlaying) return;
+      const targetMarkId = nudgingMarkIdRef.current ?? activeMark.id;
       const maxTime = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : Infinity;
-      videoEl.currentTime = Math.max(0, Math.min(maxTime, videoEl.currentTime + deltaSec));
-      await waitForSeekSettled(videoEl);
-      setCurrentTime(videoEl.currentTime);
-      const frame = await captureCurrentBaseFrame();
-      if (!frame) return;
-      nudgeVideoMarkupFrame({
-        threadKey: props.threadKey,
-        videoKey,
-        markId: activeMark.id,
-        time: videoEl.currentTime,
-        baseFrame: frame,
-      });
+      const nextTime = Math.max(0, Math.min(maxTime, videoEl.currentTime + deltaSec));
+      videoEl.currentTime = nextTime;
+      setCurrentTime(nextTime);
+      nudgingMarkIdRef.current = targetMarkId;
+
+      if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+      nudgeTimerRef.current = window.setTimeout(() => {
+        nudgeTimerRef.current = null;
+        void (async () => {
+          await waitForSeekSettled(videoEl);
+          const settledTime = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : nextTime;
+          setCurrentTime(settledTime);
+          const frame = await captureCurrentBaseFrame();
+          nudgingMarkIdRef.current = null;
+          if (!frame) return;
+          nudgeVideoMarkupFrame({
+            threadKey: props.threadKey,
+            videoKey,
+            markId: targetMarkId,
+            time: settledTime,
+            baseFrame: frame,
+          });
+        })();
+      }, NUDGE_DEBOUNCE_MS);
     },
     [activeMark, captureCurrentBaseFrame, isPlaying, props.threadKey, videoEl, videoKey],
   );
@@ -348,7 +430,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
   useEffect(() => {
     if (!enabled) return;
-    const isActiveScope = () => props.mode === "expanded" || isFullscreen || isHovered || isDrawing;
+    const isActiveScope = () => isExpanded || isHovered || isDrawing;
     const isThumb = (e: MouseEvent | PointerEvent) => e.button === 3 || e.button === 4;
 
     const swallowThumb = (e: MouseEvent | PointerEvent) => {
@@ -386,7 +468,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         toggleFullscreen();
         return;
       }
-      if ((props.mode === "expanded" || isFullscreen) && e.key === " " && videoEl && target !== videoEl) {
+      if (isExpanded && e.key === " " && videoEl && target !== videoEl) {
         e.preventDefault();
         e.stopPropagation();
         if (videoEl.paused) void videoEl.play().catch(() => {});
@@ -396,7 +478,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       if (!isPlaying && activeMark && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();
         e.stopPropagation();
-        void handleNudgeFrame(e.key === "ArrowLeft" ? -FRAME_STEP_SEC : FRAME_STEP_SEC);
+        const step = e.shiftKey ? SHIFT_FRAME_STEP_SEC : FRAME_STEP_SEC;
+        handleNudgeFrame(e.key === "ArrowLeft" ? -step : step);
         return;
       }
       if (!isPlaying && activeMark && e.key === "Enter" && noteInputRef.current) {
@@ -420,7 +503,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       window.removeEventListener("pointerup", swallowThumb, true);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [activeMark, enabled, handleNudgeFrame, handleUndo, isDrawing, isFullscreen, isHovered, isPlaying, props.mode, toggleFullscreen, videoEl]);
+  }, [activeMark, enabled, handleNudgeFrame, handleUndo, isDrawing, isExpanded, isHovered, isPlaying, toggleFullscreen, videoEl]);
 
   const onGesturePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!enabled || event.button !== 0 || !videoEl) return;
@@ -432,6 +515,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       startPt: toNormalized(event.clientX, event.clientY, videoEl),
       pressTime: Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0,
       wasPlaying: !videoEl.paused && !videoEl.ended,
+      freehand: event.shiftKey,
       drawing: false,
     };
   };
@@ -462,9 +546,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         }
       }
       setCurrentTime(g.pressTime);
+      const kind = g.freehand || event.shiftKey ? "freehand" : "box";
       liveStrokeRef.current = {
         id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        kind: "box",
+        kind,
         points: [g.startPt, pt],
       };
       paintCanvas(liveStrokeRef.current);
@@ -472,7 +557,13 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }
     const stroke = liveStrokeRef.current;
     if (!stroke) return;
-    liveStrokeRef.current = { ...stroke, points: [stroke.points[0]!, pt] };
+    if (stroke.kind === "freehand") {
+      const last = stroke.points[stroke.points.length - 1]!;
+      if (Math.hypot(pt.x - last.x, pt.y - last.y) < FREEHAND_MIN_DIST) return;
+      liveStrokeRef.current = { ...stroke, points: [...stroke.points, pt] };
+    } else {
+      liveStrokeRef.current = { ...stroke, points: [stroke.points[0]!, pt] };
+    }
     paintCanvas(liveStrokeRef.current);
   };
 
@@ -523,6 +614,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
   const jumpToMark = (mark: VideoMarkupMark) => {
     if (!videoEl) return;
+    clearPendingNudge();
     videoEl.pause();
     try {
       videoEl.currentTime = mark.time;
@@ -531,6 +623,86 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }
     setCurrentTime(mark.time);
     setIsPlaying(false);
+  };
+
+  const activeMarkIndex = activeMark ? marks.findIndex((m) => m.id === activeMark.id) : -1;
+
+  const stepMark = (dir: -1 | 1) => {
+    if (marks.length === 0) return;
+    if (activeMarkIndex >= 0) {
+      jumpToMark(marks[(activeMarkIndex + dir + marks.length) % marks.length]!);
+      return;
+    }
+    if (dir > 0) {
+      jumpToMark(marks.find((m) => m.time > currentTime + 0.05) ?? marks[0]!);
+    } else {
+      jumpToMark([...marks].reverse().find((m) => m.time < currentTime - 0.05) ?? marks[marks.length - 1]!);
+    }
+  };
+
+  const togglePlayPause = () => {
+    if (!videoEl) return;
+    if (videoEl.paused || videoEl.ended) void videoEl.play().catch(() => {});
+    else videoEl.pause();
+  };
+
+  const toggleMute = () => {
+    if (!videoEl) return;
+    videoEl.muted = !videoEl.muted;
+    setIsMuted(videoEl.muted);
+  };
+
+  const cycleSpeed = () => {
+    if (!videoEl) return;
+    const idx = SPEED_STEPS.findIndex((s) => Math.abs(s - playbackRate) < 0.01);
+    const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length]!;
+    videoEl.playbackRate = next;
+    setPlaybackRate(next);
+  };
+
+  const seekByClientX = (clientX: number) => {
+    const track = scrubRef.current;
+    if (!videoEl || !track || duration <= 0) return;
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const targetTime = ratio * duration;
+    clearPendingNudge();
+    try {
+      videoEl.currentTime = targetTime;
+    } catch {
+      /* Ignore */
+    }
+    setCurrentTime(targetTime);
+  };
+
+  const onScrubPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    scrubbingPointerIdRef.current = event.pointerId;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* Synthetic pointer */
+    }
+    seekByClientX(event.clientX);
+  };
+
+  const onScrubPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (scrubbingPointerIdRef.current !== event.pointerId) return;
+    seekByClientX(event.clientX);
+  };
+
+  const onScrubPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (scrubbingPointerIdRef.current !== event.pointerId) return;
+    scrubbingPointerIdRef.current = null;
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      } catch {
+        /* Ignore */
+      }
+    }
   };
 
   const overlayNodes: ReactNode = enabled ? (
@@ -554,13 +726,14 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         onPointerUp={(e) => void finishGesture(e, false)}
         onPointerCancel={(e) => void finishGesture(e, true)}
         className={cn(
-          "absolute inset-x-0 top-0 bottom-[46px] z-10 touch-none select-none",
+          "absolute inset-x-0 top-0 z-10 touch-none select-none",
+          isExpanded ? "bottom-0" : "bottom-[40px]",
           isDrawing ? "cursor-crosshair" : "cursor-default",
         )}
       />
       {showHint && isHovered && marks.length === 0 && !isDrawing ? (
         <span className="pointer-events-none absolute top-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2.5 py-1 text-[11px] text-white/90 backdrop-blur-md">
-          Drag to box-select · Click to play · F fullscreen
+          Drag box · Shift+drag pen · Click play · F fullscreen
         </span>
       ) : null}
       <div className="pointer-events-auto absolute top-2 right-2 z-20 flex items-center gap-1 opacity-0 transition group-hover/markup-video:opacity-100 focus-within:opacity-100">
@@ -600,7 +773,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     </>
   ) : null;
 
-  const isExpanded = props.mode === "expanded" || isFullscreen;
+  const progressPct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
   const showMicroRail = enabled && (marks.length > 0 || statusNotice !== null);
 
   return (
@@ -636,19 +809,112 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         actionsSource={props.actionsSource}
         overlayActions={overlayNodes}
       />
+
+      {enabled && isExpanded ? (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="mt-2 flex w-full max-w-[min(var(--media-width,48rem),48rem)] items-center gap-2 rounded-xl border border-white/12 bg-zinc-950/90 px-2.5 py-1.5 text-xs text-zinc-100 shadow-lg backdrop-blur-md"
+        >
+          <button
+            type="button"
+            aria-label={isPlaying ? "Pause" : "Play"}
+            title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+            onClick={togglePlayPause}
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-100 hover:bg-white/10"
+          >
+            {isPlaying ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
+          </button>
+
+          <div
+            ref={scrubRef}
+            role="slider"
+            aria-label="Seek timeline"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration)}
+            aria-valuenow={Math.round(currentTime)}
+            onPointerDown={onScrubPointerDown}
+            onPointerMove={onScrubPointerMove}
+            onPointerUp={onScrubPointerUp}
+            onPointerCancel={onScrubPointerUp}
+            className="relative flex h-5 min-w-16 flex-1 cursor-pointer touch-none items-center select-none"
+          >
+            <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/20">
+              <div className="h-full rounded-full bg-white/90" style={{ width: `${progressPct}%` }} />
+            </div>
+            {duration > 0
+              ? marks.map((mark) => {
+                  const pct = Math.max(1.5, Math.min(98.5, (mark.time / duration) * 100));
+                  const isActive = activeMark?.id === mark.id;
+                  return (
+                    <button
+                      key={mark.id}
+                      type="button"
+                      title={`${mark.timecode}${mark.note ? ` · ${mark.note}` : ""}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        jumpToMark(mark);
+                      }}
+                      style={{ left: `${pct}%` }}
+                      className={cn(
+                        "absolute top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 cursor-pointer rounded-full bg-[#ff3b30] transition",
+                        isActive ? "size-3 ring-2 ring-white shadow-sm" : "size-2.5 opacity-90 hover:scale-125 hover:opacity-100",
+                      )}
+                    />
+                  );
+                })
+              : null}
+          </div>
+
+          <span className="shrink-0 font-mono text-[11px] text-zinc-300">
+            {formatCompactTime(currentTime)} / {formatCompactTime(duration)}
+          </span>
+
+          <button
+            type="button"
+            aria-label={isMuted ? "Unmute" : "Mute"}
+            title={isMuted ? "Unmute" : "Mute"}
+            onClick={toggleMute}
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-200 hover:bg-white/10"
+          >
+            {isMuted ? <VolumeXIcon className="size-3.5" /> : <Volume2Icon className="size-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            aria-label="Playback speed"
+            title="Cycle playback speed"
+            onClick={cycleSpeed}
+            className="h-6 min-w-9 shrink-0 cursor-pointer rounded-md border border-white/15 bg-white/5 px-1.5 font-mono text-[11px] font-semibold text-zinc-100 hover:bg-white/15"
+          >
+            {playbackRate}×
+          </button>
+
+          <button
+            type="button"
+            aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+            title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}
+            onClick={toggleFullscreen}
+            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-zinc-200 hover:bg-white/10"
+          >
+            {isFullscreen ? <Minimize2Icon className="size-3.5" /> : <ExpandIcon className="size-3.5" />}
+          </button>
+        </div>
+      ) : null}
+
       {showMicroRail ? (
         <div
           onClick={(e) => e.stopPropagation()}
           className={cn(
             "mt-1.5 flex w-full flex-col gap-1.5 rounded-xl border px-2.5 py-2 text-xs",
             isExpanded
-              ? "max-w-[min(var(--media-width),36rem)] border-white/12 bg-zinc-900/90 text-zinc-100 shadow-lg backdrop-blur-md"
+              ? "max-w-[min(var(--media-width,48rem),48rem)] border-white/12 bg-zinc-900/90 text-zinc-100 shadow-lg backdrop-blur-md"
               : "max-w-[min(100%,30rem)] border-border/70 bg-popover/95 text-popover-foreground shadow-xs",
           )}
         >
-          {marks.length > 0 && duration > 0 ? (
+          {!isExpanded && marks.length > 0 && duration > 0 ? (
             <div className="relative flex h-4 w-full items-center">
-              <div className={cn("h-1 w-full rounded-full", isExpanded ? "bg-white/15" : "bg-muted")} />
+              <div className="h-1 w-full rounded-full bg-muted" />
               {marks.map((mark) => {
                 const pct = Math.max(2, Math.min(98, (mark.time / duration) * 100));
                 const isActive = activeMark?.id === mark.id;
@@ -668,7 +934,43 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
               })}
             </div>
           ) : null}
-          <div className="flex min-h-7 items-center gap-2">
+          <div className="flex min-h-7 items-center gap-1.5">
+            {marks.length > 1 ? (
+              <div
+                className={cn(
+                  "inline-flex shrink-0 items-center rounded-md border p-0.5",
+                  isExpanded ? "border-white/15 bg-white/10" : "border-border bg-muted/60",
+                )}
+              >
+                <button
+                  type="button"
+                  title="Previous mark"
+                  aria-label="Previous mark"
+                  onClick={() => stepMark(-1)}
+                  className={cn(
+                    "inline-flex size-5 cursor-pointer items-center justify-center rounded",
+                    isExpanded ? "text-zinc-200 hover:bg-white/15" : "text-muted-foreground hover:bg-background hover:text-foreground",
+                  )}
+                >
+                  <ChevronLeftIcon className="size-3" />
+                </button>
+                <span className="px-1 font-mono text-[11px]">
+                  {activeMarkIndex >= 0 ? activeMarkIndex + 1 : "–"}/{marks.length}
+                </span>
+                <button
+                  type="button"
+                  title="Next mark"
+                  aria-label="Next mark"
+                  onClick={() => stepMark(1)}
+                  className={cn(
+                    "inline-flex size-5 cursor-pointer items-center justify-center rounded",
+                    isExpanded ? "text-zinc-200 hover:bg-white/15" : "text-muted-foreground hover:bg-background hover:text-foreground",
+                  )}
+                >
+                  <ChevronRightIcon className="size-3" />
+                </button>
+              </div>
+            ) : null}
             {activeMark ? (
               <>
                 <span className={cn("shrink-0 rounded px-1.5 py-0.5 font-mono text-[11px]", isExpanded ? "bg-white/10 text-zinc-200" : "bg-muted text-muted-foreground")}>
@@ -713,7 +1015,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
                 <button
                   type="button"
                   title="Delete mark"
-                  onClick={() => removeVideoMarkupMark({ threadKey: props.threadKey, videoKey, markId: activeMark.id })}
+                  onClick={() => {
+                    clearPendingNudge();
+                    removeVideoMarkupMark({ threadKey: props.threadKey, videoKey, markId: activeMark.id });
+                  }}
                   className={cn("inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md", isExpanded ? "text-zinc-300 hover:bg-white/10 hover:text-red-300" : "text-muted-foreground hover:bg-accent hover:text-destructive")}
                 >
                   <Trash2Icon className="size-3.5" />
