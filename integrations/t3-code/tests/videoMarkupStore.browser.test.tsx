@@ -157,3 +157,44 @@ it("separates high-rate timestamps and two videos with the same name", async () 
   expect(draft()?.prompt).toContain(third.lastPromptLine);
   expect(draft()?.prompt).not.toContain(first.lastPromptLine);
 });
+
+it.each([0, 2])(
+  "keeps both reviews after a failed side chat and a newer mark at %ss",
+  async (time) => {
+    const original = addVideoMarkupStroke({
+      ...scope,
+      time: 0,
+      baseFrame,
+      stroke: { ...stroke, note: "Original" },
+    });
+    await synced();
+    const failed = draft()!;
+    const snapshot = getVideoMarkupBuckets(threadKey);
+    const store = useComposerDraftStore.getState();
+    store.clearComposerContent(thread);
+    const newer = addVideoMarkupStroke({
+      ...scope,
+      time,
+      baseFrame,
+      stroke: { ...stroke, id: "new", note: "New" },
+    });
+    await synced();
+    store.setPrompt(thread, draft()!.prompt + "\n\n" + failed.prompt);
+    store.addImages(thread, failed.images);
+    restoreVideoMarkupDraft(snapshot);
+    restoreVideoMarkupDraft(snapshot);
+    expect(marks().map((mark) => mark.time)).toEqual([0, time]);
+    expect(new Set(marks().map((mark) => mark.timecode)).size).toBe(2);
+    expect(
+      expandVideoMarkupPrompt(threadKey, draft()!.prompt).match(/10%,20%→40%,50%/g),
+    ).toHaveLength(2);
+    resetVideoMarkupStoreForTests();
+    await ensureVideoMarkupLoaded(threadKey);
+    setVideoMarkupNote({ ...scope, markId: original.id, note: "Revised" });
+    expect(draft()!.prompt).toContain("Revised");
+    expect(draft()!.prompt).toContain("New");
+    store.removeImage(thread, original.imageId);
+    expect(marks().map((mark) => mark.id)).toEqual([newer.id]);
+    expect(draft()!.prompt).toBe(newer.lastPromptLine);
+  },
+);

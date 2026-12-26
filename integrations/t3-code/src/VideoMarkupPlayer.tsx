@@ -228,6 +228,7 @@ export interface VideoMarkupPlayerProps {
   readonly preload?: "visible" | "metadata" | undefined;
   readonly autoPlay?: boolean | undefined;
   readonly initialTime?: number | null | undefined;
+  readonly initialMarkId?: string | undefined;
   readonly className?: string | undefined;
   readonly videoClassName?: string | undefined;
   readonly stateClassName?: string | undefined;
@@ -260,7 +261,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const [selectedStrokeId, selectStroke] = useState<string>();
   const [hoveredStrokeId, hoverStroke] = useState<string>();
   const [previewId, setPreviewId] = useState<string>();
-  const [chosenMarkId, setChosenMarkId] = useState<string>();
+  const [chosenMarkId, setChosenMarkId] = useState(props.initialMarkId);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [range, setRange] = useState<{ start: number; end: number } | null>(null);
   const rangeAbort = useRef<AbortController | null>(null);
@@ -937,6 +938,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         mediaName,
         time: frameTime,
         stroke: completedStroke,
+        selectedMarkId: g.markId,
         baseFrame,
         onAttachFallback: props.onAttachFallback,
       });

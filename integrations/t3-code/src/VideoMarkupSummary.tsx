@@ -99,7 +99,10 @@ export function VideoMarkupSummary({
     const item = preview?.images[0];
     if (preview && item) {
       const paused = { ...item, autoPlay: false };
-      setPendingVideoOpenIntent(paused, { initialTime: mark.time + 0.0001 });
+      setPendingVideoOpenIntent(paused, {
+        initialTime: mark.time + 0.0001,
+        initialMarkId: mark.id,
+      });
       onExpand({ images: [paused], index: 0 });
       return;
     }

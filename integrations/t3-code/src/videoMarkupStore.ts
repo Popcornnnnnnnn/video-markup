@@ -712,10 +712,45 @@ export function retryVideoMarkupSync(input: MarkRef & { onAttachFallback?: Fallb
 // keeps its own snapshot until acknowledgement, including for side chats.
 export function restoreVideoMarkupDraft(snapshot: readonly VideoMarkupBucket[]) {
   for (const bucket of snapshot) {
-    if (!bucket.threadKey || getVideoMarks(bucket.threadKey, bucket.videoKey).length) continue;
-    const ids = new Set(readDraft(bucket.threadKey)?.images.map((image) => image.id));
-    const marks = bucket.marks.filter((mark) => mark.imageIds.every((id) => ids.has(id)));
-    publish({ ...bucket, marks });
+    const { threadKey } = bucket;
+    if (!threadKey) continue;
+    const draft = readDraft(threadKey);
+    const ids = new Set(draft?.images.map((image) => image.id));
+    const current = buckets.get(bucketId(threadKey, bucket.videoKey)) ?? bucket;
+    const marks = [...getVideoMarks(threadKey, bucket.videoKey)];
+    const lines = draft?.prompt.split("\n") ?? [];
+    let changed = false;
+    for (const saved of bucket.marks) {
+      if (marks.some((m) => m.id === saved.id) || !saved.imageIds.every((id) => ids.has(id)))
+        continue;
+      // Side chat appends the failed prompt after any newer draft. When both
+      // annotated the same frame, keep separate editable timestamps and PNGs.
+      let timecode = saved.timecode;
+      for (let n = 2; marks.some((m) => m.timecode === timecode); n++) {
+        timecode = `${saved.timecode} · ${n}`;
+      }
+      const oldPrefix = prefix(bucket.compact ? "" : bucket.mediaName, saved);
+      const nextPrefix = prefix(current.compact ? "" : current.mediaName, { timecode });
+      if (oldPrefix !== nextPrefix) {
+        const index = lines.findLastIndex(
+          (line) => line === oldPrefix || line.startsWith(oldPrefix + " "),
+        );
+        if (index >= 0) {
+          lines[index] = nextPrefix + lines[index]!.slice(oldPrefix.length);
+          changed = true;
+        }
+      }
+      marks.push({
+        ...saved,
+        timecode,
+        lastPromptLine: nextPrefix + saved.lastPromptLine.slice(oldPrefix.length),
+      });
+    }
+    if (changed)
+      writeDraft(() =>
+        useComposerDraftStore.getState().setPrompt(draftTarget(threadKey), lines.join("\n")),
+      );
+    publish({ ...current, marks: marks.sort((a, b) => a.time - b.time) });
   }
 }
 
@@ -889,12 +924,17 @@ function withStrokes(mark: VideoMarkupMark, strokes: readonly FreehandStroke[]):
 }
 
 export function addVideoMarkupStroke(
-  input: NewMark & { readonly stroke: FreehandStroke; readonly baseFrame: CapturedMediaFrame },
+  input: NewMark & {
+    readonly stroke: FreehandStroke;
+    readonly baseFrame: CapturedMediaFrame;
+    readonly selectedMarkId?: string | undefined;
+  },
 ): VideoMarkupMark {
   const bucket = ensureBucket(input);
-  const before = bucket.marks.find(
+  const matching = bucket.marks.filter(
     (mark) => mark.endTime === undefined && sameVideoFrame(mark.time, input.time),
   );
+  const before = matching.find((mark) => mark.id === input.selectedMarkId) ?? matching[0];
   const mark = before ?? newMark(input.time, input.baseFrame);
   const after = withStrokes(mark, [...mark.strokes, input.stroke]);
   return commitChange(bucket, before, after, "record", input.onAttachFallback)!;

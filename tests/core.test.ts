@@ -464,6 +464,10 @@ it("keeps an early mark selectable when playback reveals a rounded frame interva
     seekVideoFrame(video, mark);
     expect(getVideoFrameTime(video)).toBeCloseTo(mark, 3);
     expect(await stepVideoFrame(video, 1)).toBeCloseTo(mark + .033, 3);
+    for (const direction of [1, -1] as const) {
+      for (let i = 0; i < 30; i++) seekVideoFrame(video, await stepVideoFrame(video, direction));
+    }
+    expect(video.currentTime).toBeCloseTo(mark, 8);
   } finally {
     stop();
   }

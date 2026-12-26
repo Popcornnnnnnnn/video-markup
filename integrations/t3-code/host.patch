@@ -236,7 +236,7 @@
    preview: ExpandedImagePreview;
    onClose: () => void;
    onAttachFile?: AttachPreviewFile | undefined;
-@@ -104,32 +106,51 @@
+@@ -104,32 +106,52 @@
    return mediaMimeType(item.src ?? "") ?? undefined;
  }
 
@@ -255,7 +255,7 @@
    const asset = item.actionsSource?.asset;
    const assetUrl = useAssetUrlState(asset?.environmentId ?? null, asset?.resource ?? null);
    const refreshAssetUrl = useAssetUrlRefresh(asset?.environmentId ?? null, asset?.resource ?? null);
-+  const initialTime = getPendingVideoOpenIntent(item)?.initialTime ?? null;
++  const intent = getPendingVideoOpenIntent(item);
    const src = asset
      ? assetUrl._tag === "Success"
        ? assetUrl.url + (item.srcFragment ?? "")
@@ -273,7 +273,8 @@
        originalUrl={item.originalUrl}
        preload="metadata"
        autoPlay={item.autoPlay ?? true}
-+      initialTime={initialTime}
++      initialTime={intent?.initialTime ?? null}
++      initialMarkId={intent?.initialMarkId}
        className="block max-h-[var(--media-height)] max-w-[var(--media-width)] text-center"
        videoClassName="aspect-auto max-h-[var(--media-height)] w-auto max-w-[var(--media-width)] rounded-lg border border-border/70 shadow-2xl"
        stateClassName={EXPANDED_MEDIA_STATE_CLASS_NAME}
@@ -290,7 +291,7 @@
    preview,
    onClose,
    onAttachFile,
-@@ -204,6 +225,7 @@
+@@ -204,6 +226,7 @@
        }
      : source;
 
@@ -298,7 +299,7 @@
    const exitEdit = () => {
      // Commit the exit before focusing so the hidden header and its draw button show again.
      flushSync(() => {
-@@ -267,6 +289,10 @@
+@@ -267,6 +290,10 @@
        open
        onOpenChange={(open, eventDetails) => {
          if (open) return;
@@ -309,7 +310,7 @@
          // Escape belongs to an open context menu first.
          if (eventDetails.reason === "escape-key" && isContextMenuOpen()) {
            eventDetails.cancel();
-@@ -414,7 +440,13 @@
+@@ -414,7 +441,13 @@
                </Button>
              </div>
              {item.type === "video" ? (
@@ -324,7 +325,7 @@
              ) : showingAccessibilityDetails ? (
                accessibilityDetails ? (
                  <SnapShotAccessibilityData
-@@ -533,6 +565,7 @@
+@@ -533,6 +566,7 @@
    return (
      <ExpandedImageDialog
        key={expandedImageKey(preview)}

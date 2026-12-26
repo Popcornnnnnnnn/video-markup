@@ -251,9 +251,11 @@ export function getVideoFrameTime(video: HTMLVideoElement, time = video.currentT
 
 // At exact fractional PTS boundaries Chromium may truncate to the preceding
 // presentation frame. Seek just inside the desired sample but report its real PTS.
-export function seekVideoFrame(video: HTMLVideoElement, time: number) {
+export function seekVideoFrame(video: HTMLVideoElement, time: number, source = video) {
   const max = Number.isFinite(video.duration) ? video.duration - SEEK_EPSILON : Infinity;
-  video.currentTime = Math.max(0, Math.min(time + SEEK_EPSILON, max));
+  // Probe videos share the source index. Never accumulate offsets for estimated steps.
+  const offset = timings.get(source)?.times ? SEEK_EPSILON : 0;
+  video.currentTime = Math.max(0, Math.min(time + offset, max));
 }
 
 export async function stepVideoFrame(
@@ -338,7 +340,7 @@ export async function captureVideoRange(
     const frame = async (target: number): Promise<TimedVideoFrame> => {
       signal.throwIfAborted();
       const time = getVideoFrameTime(video, target);
-      seekVideoFrame(probe, time);
+      seekVideoFrame(probe, time, video);
       await waitForVideo(probe, "seeked", signal);
       signal.throwIfAborted();
       if ((video.currentSrc || video.src) !== src) throw new Error("Video source changed");

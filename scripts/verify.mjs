@@ -193,9 +193,16 @@ try {
     await page.reload({waitUntil: "networkidle"});
     await page.waitForFunction(() => !!window.resumeRestore);
     await drag(.15, .2, .42, .55);
+    await page.evaluate(() => { document.querySelector("video").currentTime = 3; });
+    await page.waitForFunction(() => !document.querySelector("video").seeking);
     await page.evaluate(() => window.resumeRestore());
     await page.waitForFunction(() => document.querySelectorAll(".draft-thumb").length === 2, undefined, {timeout:5000});
-    await page.locator(".draft-row").filter({hasNotText: "First"}).locator("[data-remove-thumb]").click({force:true});
+    const early = page.locator(".draft-row").filter({hasNotText: "First"});
+    if (!(await early.locator(".draft-jump").innerText()).includes("00:00.00") ||
+        await page.locator("video").evaluate(v => Math.abs(v.currentTime - 3) > .001)) {
+      errors.push("A delayed capture followed the playhead or moved it back");
+    }
+    await early.locator("[data-remove-thumb]").click({force:true});
     await page.locator(".draft-jump").click();
     await page.waitForSelector(".vm-note-input", { timeout: 3000 });
     if (!(await page.locator(".draft-summary").textContent()).includes("#1 First")) errors.push("Editable notes not restored");

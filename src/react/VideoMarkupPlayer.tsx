@@ -630,7 +630,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }
     const token = Symbol();
     captures.current.add(token);
-    await Promise.all([waitForSeekSettled(video), prepareVideoTiming(video), restored.current]);
+    await waitForSeekSettled(video);
     if (!captures.current.has(token)) return;
     if (video.seeking || !video.paused) {
       captures.current.delete(token);
@@ -638,9 +638,13 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       flashNotice(isZh ? "画面仍在定位，请重试" : "Still seeking. Try again.");
       return;
     }
-    const frameTime = getVideoFrameTime(video);
-    setCurrentTime(frameTime);
-    const baseFrame = await captureVideoFrame(video, { readFile: props.readFile });
+    // Capture now. The playhead can move while the index or saved draft is loading.
+    const at = video.currentTime;
+    const [baseFrame] = await Promise.all([
+      captureVideoFrame(video, { readFile: props.readFile }),
+      prepareVideoTiming(video),
+      restored.current,
+    ]);
     if (!captures.current.delete(token)) return;
     if (!baseFrame) {
       paintCanvas(null);
@@ -648,6 +652,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       return;
     }
 
+    const frameTime = getVideoFrameTime(video, at);
     const mark = store.addStroke({
       videoKey,
       mediaName: props.name,
@@ -658,8 +663,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       emptyLabel,
       locale,
     });
-    setSelectedMark(mark.id);
-    setSelectedStroke(completed.id);
+    if (video.paused && Math.abs(video.currentTime - at) < 0.001) {
+      setCurrentTime(frameTime);
+      setSelectedMark(mark.id);
+      setSelectedStroke(completed.id);
+    }
   };
 
   const jumpToMark = useCallback((mark: VideoMarkupMark) => {

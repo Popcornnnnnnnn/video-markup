@@ -14,6 +14,7 @@ export interface CapturedMediaFrame {
 }
 
 export interface PendingVideoOpenIntent {
+  readonly initialMarkId?: string;
   readonly initialTime?: number | null;
 }
 
