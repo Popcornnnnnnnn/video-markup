@@ -20,16 +20,18 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { bindPersistence } from "../core/persistence.js";
+import { getVideoFrameTime, seekVideoFrame, captureVideoRange, stepVideoFrame, watchVideoTiming } from "../core/timing.js";
 import { captureVideoFrame } from "../core/capture.js";
 import {
-  computeObjectContainRect,
+  computeObjectContainRect, boxCorners, hitTest, transformBox, type StrokeHit,
   formatCompactTime,
   normalizeClientPoint,
 } from "../core/geometry.js";
 import { drawMarkupStrokes } from "../core/renderer.js";
 import {
   defaultVideoMarkupStore,
-  findMarkNearTime,
+  findMarkNearTime, formatMarkNote,
   type VideoMarkupStore,
 } from "../core/store.js";
 import type {
@@ -41,7 +43,7 @@ import type {
 } from "../core/types.js";
 
 const DRAG_THRESHOLD_PX = 6;
-const FRAME_STEP_SEC = 1 / 30;
+
 const SHIFT_FRAME_STEP_SEC = 0.25;
 const NUDGE_DEBOUNCE_MS = 120;
 const FREEHAND_MIN_DIST = 0.0025;
@@ -52,6 +54,7 @@ export interface VideoMarkupPlayerProps {
   readonly name: string;
   readonly mode?: "inline" | "expanded" | undefined;
   readonly videoKey?: string | undefined;
+  readonly persistenceKey?: string | undefined;
   readonly store?: VideoMarkupStore | undefined;
   readonly adapter?: DraftSyncAdapter | undefined;
   readonly locale?: "en" | "zh" | undefined;
@@ -86,6 +89,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const isZh = locale === "zh";
   const emptyLabel = isZh ? "（已框选画面区域）" : "(selected area)";
 
+  const context = { videoKey, adapter: props.adapter, locale, emptyLabel };
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [selectedMark, setSelectedMark] = useState("");
+  const [selectedStroke, setSelectedStroke] = useState("");
+  const [hoverStroke, setHoverStroke] = useState("");
+  const [previewId, setPreviewId] = useState("");
+  const [interval, setIntervalDraft] = useState<[number,number] | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [showTrack, setShowTrack] = useState(false);
   const marks = useSyncExternalStore(
     store.subscribe,
     () => store.getMarks(videoKey),
@@ -123,8 +135,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     wasPlaying: boolean;
     freehand: boolean;
     drawing: boolean;
+    hit: StrokeHit | null;
+    markId?: string | undefined;
   } | null>(null);
-  const scrubbingPointerIdRef = useRef<number | null>(null);
+  const scrub = useRef<{id:number; start:number; range:boolean} | null>(null);
+  const rangeCapture = useRef<AbortController | null>(null);
+  const captures = useRef(new Set<symbol>());
+  const generation = useRef(0);
+  const stepQueue = useRef(Promise.resolve());
+  const cancelled = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
   const nudgeTimerRef = useRef<number | null>(null);
   const nudgingMarkIdRef = useRef<string | null>(null);
@@ -141,6 +160,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   }, []);
 
   const clearPendingNudge = useCallback(() => {
+    generation.current++;
+    cancelled.current++;
     if (nudgeTimerRef.current !== null) {
       window.clearTimeout(nudgeTimerRef.current);
       nudgeTimerRef.current = null;
@@ -155,6 +176,30 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     },
     [],
   );
+
+  useEffect(() => {
+    const video = videoRef.current!;
+    const stop = watchVideoTiming(video, () => setCurrentTime(getVideoFrameTime(video)));
+    const cancel = () => {
+      clearPendingNudge();
+      captures.current.clear();
+      rangeCapture.current?.abort();
+    };
+    const unsubscribe = store.onReset(key => { if (!key || key === videoKey) cancel(); });
+    return () => {
+      stop();
+      cancel();
+      unsubscribe();
+    };
+  }, [props.src, store, videoKey, clearPendingNudge]);
+
+  const adapterRef = useRef(props.adapter);
+  adapterRef.current = props.adapter;
+  useEffect(() => {
+    if (!props.persistenceKey) return;
+    return bindPersistence(store, props.persistenceKey, { videoKey, adapter: adapterRef.current,
+      locale, emptyLabel, mediaName: props.name }, () => setStorageFailed(true));
+  }, [store, props.persistenceKey, videoKey, props.name, locale, emptyLabel]);
 
   const syncMetrics = useCallback(() => {
     const video = videoRef.current;
@@ -210,9 +255,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       ? marks.find((m) => m.id === nudgingMarkIdRef.current) ?? null
       : null;
 
-  const activeMark: VideoMarkupMark | null = !isPlaying
-    ? (nudgingMark ?? findMarkNearTime(marks, currentTime, 0.25))
-    : null;
+  const atTime = marks.filter(mark => Math.abs(mark.time - currentTime) <= 0.0005);
+  const activeMark = isPlaying ? null :
+    nudgingMark ?? atTime.find(m => m.id === selectedMark) ?? atTime.find(m => !m.range) ?? atTime[0] ?? null;
+  const activeStroke = activeMark?.strokes.find(s => s.id === selectedStroke) ?? activeMark?.strokes.at(-1);
+  const strokeNumber = activeMark && activeStroke ? activeMark.strokes.indexOf(activeStroke) + 1 : 0;
 
   const paintCanvas = useCallback(
     (extraStroke: FreehandStroke | null) => {
@@ -232,17 +279,41 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
       const list: FreehandStroke[] = [];
       if (activeMark) list.push(...activeMark.strokes);
-      if (extraStroke) list.push(extraStroke);
+      if (extraStroke) {
+        const index = list.findIndex(s => s.id === extraStroke.id);
+        if (index < 0) list.push(extraStroke);
+        else list[index] = extraStroke;
+      }
       if (list.length > 0) drawMarkupStrokes(ctx, list, w, h);
+      const hover = list.find(s => s.id === hoverStroke);
+      if (hover && hover.kind !== "freehand") {
+        ctx.fillStyle = "white";
+        ctx.strokeStyle = "#ff3b30";
+        ctx.lineWidth = 1.5;
+        for (const pt of boxCorners(hover)) {
+          ctx.beginPath();
+          ctx.arc(pt.x * w, pt.y * h, 4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
     },
-    [activeMark, contentRect.height, contentRect.width],
+    [activeMark, contentRect.height, contentRect.width, hoverStroke],
   );
 
   useEffect(() => {
     paintCanvas(liveStrokeRef.current);
   }, [paintCanvas, marks, currentTime, isPlaying, isDrawing]);
 
-  const handleUndo = useCallback(() => {
+  const handleUndo = useCallback((redo = false) => {
+    clearPendingNudge();
+    if (rangeCapture.current) {
+      rangeCapture.current.abort();
+      return true;
+    }
+    const lastCapture = [...captures.current].at(-1);
+    if (lastCapture && !redo) return captures.current.delete(lastCapture);
+    if (redo) return !!store.redo({ videoKey, adapter: props.adapter, emptyLabel, locale });
     if (liveStrokeRef.current) {
       liveStrokeRef.current = null;
       gestureRef.current = null;
@@ -280,49 +351,47 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   ]);
 
   const handleNudgeFrame = useCallback(
-    (deltaSec: number) => {
+    (direction: -1 | 1, coarse: boolean, move: boolean) => {
       const video = videoRef.current;
-      if (!video || !activeMark || isPlaying) return;
-      const targetMarkId = nudgingMarkIdRef.current ?? activeMark.id;
-      const maxT = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
-      const nextTime = Math.max(0, Math.min(maxT, video.currentTime + deltaSec));
-      video.currentTime = nextTime;
-      setCurrentTime(nextTime);
-      nudgingMarkIdRef.current = targetMarkId;
-
-      if (nudgeTimerRef.current !== null) {
-        window.clearTimeout(nudgeTimerRef.current);
-      }
-      nudgeTimerRef.current = window.setTimeout(() => {
-        nudgeTimerRef.current = null;
-        void (async () => {
-          const currentVideo = videoRef.current;
-          if (!currentVideo) return;
-          await waitForSeekSettled(currentVideo);
-          const settledTime = Number.isFinite(currentVideo.currentTime)
-            ? currentVideo.currentTime
-            : nextTime;
-          setCurrentTime(settledTime);
-          const frame = await captureVideoFrame(currentVideo, { readFile: props.readFile });
+      if (!video || !video.paused || !Number.isFinite(video.duration)) return;
+      const token = generation.current;
+      const revision = ++cancelled.current;
+      if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
+      const targetId = !move || activeMark?.range ? null : nudgingMarkIdRef.current ?? activeMark?.id;
+      stepQueue.current = stepQueue.current.then(async () => {
+        if (token !== generation.current) return;
+        const target = coarse
+          ? Math.max(0, Math.min(video.duration, video.currentTime + direction * SHIFT_FRAME_STEP_SEC))
+          : await stepVideoFrame(video, direction);
+        if (token !== generation.current || !video.paused) return;
+        seekVideoFrame(video, target);
+        const time = getVideoFrameTime(video, target);
+        const occupied = findMarkNearTime(store.getMarks(videoKey).filter(m => !m.range), time);
+        nudgingMarkIdRef.current = occupied || !targetId ? null : targetId;
+        setCurrentTime(time);
+        if (!targetId || occupied || revision !== cancelled.current) return;
+        nudgeTimerRef.current = window.setTimeout(async () => {
+          await waitForSeekSettled(video);
+          if (revision !== cancelled.current) return;
+          if (video.seeking) {
+            nudgingMarkIdRef.current = null;
+            flashNotice(isZh ? "画面仍在定位，请重试" : "Still seeking. Try again.");
+            return;
+          }
+          const frame = await captureVideoFrame(video, { readFile: props.readFile });
+          if (revision !== cancelled.current) return;
           nudgingMarkIdRef.current = null;
-          if (!frame) return;
-          store.nudgeFrame({
-            videoKey,
-            markId: targetMarkId,
-            time: settledTime,
-            baseFrame: frame,
-            adapter: props.adapter,
-            emptyLabel,
-            locale,
+          if (frame) store.nudgeFrame({
+            videoKey, markId: targetId, time, baseFrame: frame, adapter: props.adapter, emptyLabel, locale,
           });
-        })();
-      }, NUDGE_DEBOUNCE_MS);
+        }, NUDGE_DEBOUNCE_MS);
+      }).catch(() => flashNotice(isZh ? "无法定位此帧" : "Frame unavailable"));
     },
-    [activeMark, emptyLabel, isPlaying, locale, props.adapter, props.readFile, store, videoKey],
+    [activeMark, emptyLabel, locale, props.adapter, props.readFile, store, videoKey, flashNotice, isZh],
   );
 
   useEffect(() => {
-    const isActiveScope = () => isExpanded || isHovered || isDrawing;
+    const isActiveScope = () => isFullscreen || isHovered || isDrawing;
     const isThumb = (e: MouseEvent | PointerEvent) => e.button === 3 || e.button === 4;
 
     const swallowThumb = (e: MouseEvent | PointerEvent) => {
@@ -336,10 +405,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
-      if (e.button === 3) handleUndo();
+      handleUndo(e.button === 4);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
+      if (e.key === "Shift" && !isExpanded && isHovered) setShowTrack(true);
       const target = e.target;
       const owner = target instanceof Element ? target.closest("[data-markup-player]") : null;
       if (owner ? owner !== rootRef.current : !isActiveScope()) return;
@@ -349,8 +419,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         (target instanceof HTMLElement && target.isContentEditable);
       if (isEditable) return;
 
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
-        if (handleUndo()) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        if (handleUndo(e.shiftKey)) {
           e.preventDefault();
           e.stopPropagation();
         }
@@ -362,27 +432,29 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         toggleFullscreen();
         return;
       }
-      if (isExpanded && e.key === " " && videoRef.current && target !== videoRef.current) {
+      if (e.key === " " && videoRef.current && target !== videoRef.current && !(target instanceof HTMLButtonElement)) {
         e.preventDefault();
         e.stopPropagation();
         if (videoRef.current.paused) void videoRef.current.play().catch(() => {});
         else videoRef.current.pause();
         return;
       }
-      if (!isPlaying && activeMark && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+      if (!isPlaying && !e.metaKey && !e.ctrlKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
         e.preventDefault();
         e.stopPropagation();
-        const step = e.shiftKey ? SHIFT_FRAME_STEP_SEC : FRAME_STEP_SEC;
-        handleNudgeFrame(e.key === "ArrowLeft" ? -step : step);
+        handleNudgeFrame(e.key === "ArrowLeft" ? -1 : 1, e.shiftKey, e.altKey);
         return;
       }
-      if (!isPlaying && activeMark && e.key === "Enter" && noteInputRef.current) {
+      if (!isPlaying && activeMark && e.key === "Enter" && !(target instanceof HTMLButtonElement) && noteInputRef.current) {
         e.preventDefault();
         e.stopPropagation();
         noteInputRef.current.focus({ preventScroll: true });
       }
     };
 
+    const resetTrack = () => setShowTrack(false);
+    window.addEventListener("keyup", resetTrack);
+    window.addEventListener("blur", resetTrack);
     window.addEventListener("mousedown", swallowThumb, true);
     window.addEventListener("mouseup", onThumbUp, true);
     window.addEventListener("auxclick", swallowThumb, true);
@@ -390,6 +462,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     window.addEventListener("pointerup", swallowThumb, true);
     window.addEventListener("keydown", onKeyDown, true);
     return () => {
+      window.removeEventListener("keyup", resetTrack);
+      window.removeEventListener("blur", resetTrack);
       window.removeEventListener("mousedown", swallowThumb, true);
       window.removeEventListener("mouseup", onThumbUp, true);
       window.removeEventListener("auxclick", swallowThumb, true);
@@ -403,6 +477,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     handleUndo,
     isDrawing,
     isExpanded,
+    isFullscreen,
     isHovered,
     isPlaying,
     toggleFullscreen,
@@ -425,11 +500,17 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     const video = videoRef.current;
     if (event.button !== 0 || !video) return;
     event.preventDefault();
+    clearPendingNudge();
+    const startPt = toNorm(event.clientX, event.clientY);
+    event.currentTarget.focus({ preventScroll: true });
+    const hit = !event.shiftKey && activeMark ? hitTest(activeMark.strokes, startPt, contentRect) : null;
     gestureRef.current = {
+      hit,
+      markId: activeMark?.id,
       pointerId: event.pointerId,
       startClientX: event.clientX,
       startClientY: event.clientY,
-      startPt: toNorm(event.clientX, event.clientY),
+      startPt,
       pressTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
       wasPlaying: !video.paused && !video.ended,
       freehand: event.shiftKey,
@@ -440,8 +521,16 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const g = gestureRef.current;
     const video = videoRef.current;
-    if (!g || g.pointerId !== event.pointerId || !video) return;
+    if (!video) return;
     const pt = toNorm(event.clientX, event.clientY);
+    if (!g || g.pointerId !== event.pointerId) {
+      const hit = activeMark && !event.shiftKey ? hitTest(activeMark.strokes, pt, contentRect) : null;
+      setHoverStroke(hit?.stroke.id ?? "");
+      event.currentTarget.style.cursor = hit?.corner && hit.opposite
+        ? (hit.corner.x - hit.opposite.x) * (hit.corner.y - hit.opposite.y) > 0 ? "nwse-resize" : "nesw-resize"
+        : hit ? hit.stroke.kind === "freehand" ? "pointer" : "move" : "";
+      return;
+    }
 
     if (!g.drawing) {
       if (
@@ -459,14 +548,19 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         /* Synthetic pointer */
       }
       video.pause();
-      if (g.wasPlaying && Math.abs(video.currentTime - g.pressTime) > 0.03) {
+      if (g.wasPlaying && Math.abs(video.currentTime - g.pressTime) > 0.001) {
         try {
-          video.currentTime = g.pressTime;
+          seekVideoFrame(video, getVideoFrameTime(video, g.pressTime));
         } catch {
           /* Ignore rejected seek */
         }
       }
-      setCurrentTime(g.pressTime);
+      setCurrentTime(getVideoFrameTime(video, g.pressTime));
+      if (g.hit?.stroke.kind !== "freehand" && g.hit) {
+        liveStrokeRef.current = transformBox(g.hit, g.startPt, pt, contentRect);
+        paintCanvas(liveStrokeRef.current);
+        return;
+      }
       const kind = g.freehand || event.shiftKey ? "freehand" : "box";
       liveStrokeRef.current = {
         id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -484,7 +578,9 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       if (Math.hypot(pt.x - last.x, pt.y - last.y) < FREEHAND_MIN_DIST) return;
       liveStrokeRef.current = { ...stroke, points: [...stroke.points, pt] };
     } else {
-      liveStrokeRef.current = { ...stroke, points: [stroke.points[0]!, pt] };
+      liveStrokeRef.current = g.hit && g.hit.stroke.kind !== "freehand"
+        ? transformBox(g.hit, g.startPt, pt, contentRect)
+        : { ...stroke, points: [stroke.points[0]!, pt] };
     }
     paintCanvas(liveStrokeRef.current);
   };
@@ -503,6 +599,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }
 
     if (!g.drawing) {
+      if (!cancelled && g.hit) {
+        setSelectedStroke(g.hit.stroke.id);
+        noteInputRef.current?.focus({ preventScroll: true });
+        return;
+      }
       if (!cancelled && video) {
         if (video.paused || video.ended) void video.play().catch(() => {});
         else video.pause();
@@ -519,17 +620,32 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       return;
     }
 
+    if (g.hit && g.hit.stroke.kind !== "freehand" && g.markId) {
+      setSelectedStroke(g.hit.stroke.id);
+      store.updateStroke({ ...context, markId: g.markId, stroke: completed });
+      return;
+    }
+    const token = Symbol();
+    captures.current.add(token);
     await waitForSeekSettled(video);
-    const frameTime = Number.isFinite(video.currentTime) ? video.currentTime : g.pressTime;
+    if (!captures.current.has(token)) return;
+    if (video.seeking || !video.paused) {
+      captures.current.delete(token);
+      paintCanvas(null);
+      flashNotice(isZh ? "画面仍在定位，请重试" : "Still seeking. Try again.");
+      return;
+    }
+    const frameTime = getVideoFrameTime(video);
     setCurrentTime(frameTime);
     const baseFrame = await captureVideoFrame(video, { readFile: props.readFile });
+    if (!captures.current.delete(token)) return;
     if (!baseFrame) {
       paintCanvas(null);
       flashNotice(isZh ? "画面尚未加载完成" : "Video frame not ready yet");
       return;
     }
 
-    store.addStroke({
+    const mark = store.addStroke({
       videoKey,
       mediaName: props.name,
       time: frameTime,
@@ -539,21 +655,32 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       emptyLabel,
       locale,
     });
+    setSelectedMark(mark.id);
+    setSelectedStroke(completed.id);
   };
 
-  const jumpToMark = (mark: VideoMarkupMark) => {
+  const jumpToMark = useCallback((mark: VideoMarkupMark) => {
     const video = videoRef.current;
     if (!video) return;
     clearPendingNudge();
     video.pause();
     try {
-      video.currentTime = mark.time;
+      seekVideoFrame(video, mark.time);
     } catch {
       /* Ignore */
     }
     setCurrentTime(mark.time);
     setIsPlaying(false);
-  };
+    setSelectedMark(mark.id);
+    setSelectedStroke("");
+    rootRef.current?.focus({ preventScroll: true });
+  }, [clearPendingNudge]);
+
+  useEffect(() => store.onJump((key, id) => {
+    if (key !== videoKey) return;
+    const mark = store.getMarks(key).find(m => m.id === id);
+    if (mark) jumpToMark(mark);
+  }), [videoKey, jumpToMark, store]);
 
   const activeMarkIndex = activeMark ? marks.findIndex((m) => m.id === activeMark.id) : -1;
 
@@ -610,49 +737,107 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     } catch {
       /* Ignore */
     }
-    setCurrentTime(targetTime);
+    setCurrentTime(getVideoFrameTime(video, targetTime));
+  };
+
+  const trackTime = (clientX: number) => {
+    const rect = scrubRef.current!.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * duration;
   };
 
   const onScrubPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || duration <= 0) return;
     event.preventDefault();
-    scrubbingPointerIdRef.current = event.pointerId;
-    try {
-      event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      /* Synthetic pointer */
-    }
-    seekByClientX(event.clientX);
+    const start = trackTime(event.clientX);
+    scrub.current = { id: event.pointerId, start, range: event.shiftKey };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    if (event.shiftKey) {
+      videoRef.current?.pause();
+      clearPendingNudge();
+      setIntervalDraft([start, start]);
+      event.currentTarget.focus({ preventScroll: true });
+    } else seekByClientX(event.clientX);
   };
 
   const onScrubPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (scrubbingPointerIdRef.current !== event.pointerId) return;
-    seekByClientX(event.clientX);
+    const drag = scrub.current;
+    if (drag?.id !== event.pointerId) return;
+    if (drag.range) setIntervalDraft([drag.start, trackTime(event.clientX)]);
+    else seekByClientX(event.clientX);
   };
 
-  const onScrubPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (scrubbingPointerIdRef.current !== event.pointerId) return;
-    scrubbingPointerIdRef.current = null;
-    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-      try {
-        event.currentTarget.releasePointerCapture(event.pointerId);
-      } catch {
-        /* Ignore */
+  const onScrubPointerUp = async (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = scrub.current;
+    if (drag?.id !== event.pointerId) return;
+    scrub.current = null;
+    setIntervalDraft(null);
+    const video = videoRef.current;
+    if (!drag.range || !video || event.type === "pointercancel") return;
+    const end = trackTime(event.clientX);
+    if (Math.abs(drag.start - end) < 0.01) return;
+    rangeCapture.current?.abort();
+    const request = new AbortController();
+    rangeCapture.current = request;
+    setCapturing(true);
+    try {
+      const frames = await captureVideoRange(video, drag.start, end, request.signal);
+      if (request.signal.aborted) return;
+      if (frames[0].time === frames[1].time || frames[1].time === frames[2].time) {
+        flashNotice(isZh ? "请至少选择三帧" : "Select at least three frames");
+        return;
+      }
+      const mark = store.addRange({
+        ...context, mediaName: props.name, start: frames[0].time, end: frames[2].time, frames,
+      });
+      jumpToMark(mark);
+    } catch {
+      if (!request.signal.aborted) flashNotice(isZh ? "片段截图失败，请重试" : "Range capture failed. Try again.");
+    } finally {
+      if (rangeCapture.current === request) {
+        rangeCapture.current = null;
+        setCapturing(false);
       }
     }
   };
 
+  const preview = marks.find(m => m.id === previewId);
+  const failed = marks.some(m => m.syncState === "failed");
+  const pending = marks.some(m => m.syncState === "pending");
   const progressPct = duration > 0 ? Math.max(0, Math.min(100, (currentTime / duration) * 100)) : 0;
-  const showRail = marks.length > 0 || statusNotice !== null;
+  const showRail = marks.length > 0 || statusNotice !== null || capturing || storageFailed || showTrack || interval !== null;
+
+  const selection = interval && <span className="vm-interval" style={{
+    left: `${Math.min(...interval) * 100 / duration}%`,
+    width: `${Math.abs(interval[0] - interval[1]) * 100 / duration}%`,
+  }} />;
+  const timeline = duration > 0 && <>
+    {marks.map(mark => (
+      <button type="button" key={mark.id}
+        className={`vm-dot ${activeMark?.id === mark.id ? "vm-dot-active" : ""}`}
+        style={{ left: `${Math.max(1, Math.min(99, mark.time * 100 / duration))}%`,
+          ...(mark.range && { width: `${(mark.range.end - mark.time) * 100 / duration}%`, transform: "translateY(-50%)" }) }}
+        aria-label={isZh ? `跳到 ${mark.timecode}` : `Jump to ${mark.timecode}`}
+        onPointerDown={e => { if (!e.shiftKey) e.stopPropagation(); }}
+        onMouseEnter={() => setPreviewId(mark.id)} onMouseLeave={() => setPreviewId("")}
+        onFocus={() => setPreviewId(mark.id)} onBlur={() => setPreviewId("")}
+        onClick={() => { setPreviewId(""); jumpToMark(mark); }} />
+    ))}
+    {preview && <div className="vm-preview" style={{ left: `clamp(0px, ${preview.time * 100 / duration}% - 66px, 100% - 132px)` }}>
+      <img src={(preview.range?.middleFrame ?? preview.baseFrame).dataUrl} alt="" />
+      <span>{preview.timecode}</span>
+      {formatMarkNote(preview)}
+    </div>}
+  </>;
 
   return (
     <div
       ref={rootRef}
       data-markup-player=""
+      tabIndex={-1}
       data-video-markup-root="true"
       data-mode={isExpanded ? "expanded" : "inline"}
       data-fullscreen={isFullscreen ? "true" : undefined}
-      onMouseEnter={() => setIsHovered(true)}
+      onMouseEnter={e => { setIsHovered(true); if (e.shiftKey && !isExpanded) setShowTrack(true); }}
       onMouseLeave={() => setIsHovered(false)}
       className={`vm-root ${isFullscreen ? "vm-fullscreen" : ""} ${mode === "expanded" ? "vm-expanded" : ""} ${props.className ?? ""}`}
       style={props.style}
@@ -670,8 +855,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
           className="vm-video"
           onLoadedMetadata={syncMetrics}
           onLoadedData={syncMetrics}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          onSeeked={(e) => setCurrentTime(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => setCurrentTime(getVideoFrameTime(e.currentTarget))}
+          onSeeked={(e) => setCurrentTime(getVideoFrameTime(e.currentTarget))}
           onVolumeChange={(e) => setIsMuted(e.currentTarget.muted)}
           onRateChange={(e) => setPlaybackRate(e.currentTarget.playbackRate || 1)}
           onPlay={() => {
@@ -680,11 +865,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
           }}
           onPause={(e) => {
             setIsPlaying(false);
-            setCurrentTime(e.currentTarget.currentTime);
+            setCurrentTime(getVideoFrameTime(e.currentTarget));
           }}
           onEnded={(e) => {
             setIsPlaying(false);
-            setCurrentTime(e.currentTarget.currentTime);
+            setCurrentTime(getVideoFrameTime(e.currentTarget));
           }}
         />
 
@@ -705,6 +890,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
           onPointerDown={onPointerDown}
           tabIndex={-1}
           onPointerMove={onPointerMove}
+          onPointerLeave={() => setHoverStroke("")}
           onPointerUp={(e) => void finishGesture(e, false)}
           onPointerCancel={(e) => void finishGesture(e, true)}
           className={`vm-gesture ${isExpanded ? "vm-gesture-full" : ""} ${isDrawing ? "vm-drawing" : ""}`}
@@ -786,6 +972,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
             ref={scrubRef}
             className="vm-scrub"
             role="slider"
+            tabIndex={0}
             aria-label={isZh ? "播放进度" : "Seek timeline"}
             aria-valuemin={0}
             aria-valuemax={Math.round(duration)}
@@ -798,27 +985,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
             <div className="vm-scrub-bg">
               <div className="vm-scrub-fill" style={{ width: `${progressPct}%` }} />
             </div>
-            {duration > 0
-              ? marks.map((mark) => {
-                  const pct = Math.max(1.5, Math.min(98.5, (mark.time / duration) * 100));
-                  const isActive = activeMark?.id === mark.id;
-                  return (
-                    <button
-                      key={mark.id}
-                      type="button"
-                      className={`vm-dot ${isActive ? "vm-dot-active" : ""}`}
-                      style={{ left: `${pct}%` }}
-                      title={`${mark.timecode}${mark.note ? ` · ${mark.note}` : ""}`}
-                      aria-label={`Jump to ${mark.timecode}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        jumpToMark(mark);
-                      }}
-                    />
-                  );
-                })
-              : null}
+            {selection}
+            {timeline}
           </div>
 
           <span className="vm-ctrl-time">
@@ -859,26 +1027,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
       {showRail ? (
         <div className="vm-rail" data-video-markup-rail="true" onClick={(e) => e.stopPropagation()}>
-          {!isExpanded && marks.length > 0 && duration > 0 ? (
-            <div className="vm-track" aria-label={isZh ? "已标记时间点" : "Marked timestamps"}>
+          {!isExpanded && duration > 0 && (
+            <div ref={scrubRef} className="vm-track" tabIndex={0}
+              onPointerDown={onScrubPointerDown} onPointerMove={onScrubPointerMove}
+              onPointerUp={onScrubPointerUp} onPointerCancel={onScrubPointerUp}>
               <div className="vm-track-line" />
-              {marks.map((mark) => {
-                const pct = Math.max(2, Math.min(98, (mark.time / duration) * 100));
-                const isActive = activeMark?.id === mark.id;
-                return (
-                  <button
-                    key={mark.id}
-                    type="button"
-                    className={`vm-dot ${isActive ? "vm-dot-active" : ""}`}
-                    style={{ left: `${pct}%` }}
-                    title={`${mark.timecode}${mark.note ? ` · ${mark.note}` : ""}`}
-                    aria-label={`Jump to ${mark.timecode}`}
-                    onClick={() => jumpToMark(mark)}
-                  />
-                );
-              })}
+              {selection}
+              {timeline}
             </div>
-          ) : null}
+          )}
 
           <div className="vm-row">
             {marks.length > 1 ? (
@@ -910,17 +1067,21 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
             {activeMark ? (
               <>
                 <span className="vm-timecode">{activeMark.timecode}</span>
+                {activeMark.strokes.length > 1 && <span className="vm-number">#{strokeNumber}</span>}
                 <input
                   ref={noteInputRef}
                   type="text"
                   className="vm-note-input"
-                  value={activeMark.note}
-                  placeholder={isZh ? "补充这帧说明（可选）…" : "Add a note for this frame (optional)…"}
+                  value={activeStroke?.note ?? (!activeStroke ? activeMark.note : "")}
+                  aria-label={isZh ? "批注" : "Comment"}
+                  placeholder={activeMark.range ? (isZh ? "评论这段视频" : "Comment on this range")
+                    : isZh ? "输入评论" : "Add a comment"}
                   onChange={(e) =>
                     store.setNote({
                       videoKey,
                       markId: activeMark.id,
                       note: e.target.value,
+                      strokeId: activeStroke?.id,
                       adapter: props.adapter,
                       emptyLabel,
                       locale,
@@ -932,6 +1093,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
                       e.preventDefault();
                       e.stopPropagation();
                       e.currentTarget.blur();
+                      rootRef.current?.focus({ preventScroll: true });
+                      if (e.key === "Enter") void videoRef.current?.play().catch(() => {});
                     }
                   }}
                 />
@@ -979,9 +1142,19 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
               </div>
             )}
 
-            <span className="vm-status">
-              {statusNotice ? (
+            <span className="vm-status" role="status">
+              {failed ? (
+                <button type="button" className="vm-retry" onClick={() => store.retrySync(context)}>
+                  {isZh ? "同步失败 · 重试" : "Sync failed · Retry"}
+                </button>
+              ) : capturing || pending ? (
+                isZh ? "同步中…" : "Syncing…"
+              ) : storageFailed ? (
+                isZh ? "未保存本地副本" : "Local save failed"
+              ) : statusNotice ? (
                 statusNotice
+              ) : marks.some(m => m.syncState === "local") ? (
+                isZh ? `已标记 ${marks.length} 处` : `${marks.length} marked`
               ) : marks.length > 0 ? (
                 <>
                   <Check size={12} />

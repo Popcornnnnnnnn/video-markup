@@ -1,0 +1,505 @@
+--- a/apps/web/src/components/media/MediaVideoPlayer.tsx
++++ b/apps/web/src/components/media/MediaVideoPlayer.tsx
+@@ -2,7 +2,7 @@
+ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import { PlayIcon, RotateCwIcon, TriangleAlertIcon } from "lucide-react";
+ import { useGT } from "gt-react";
+-import { useState, type CSSProperties } from "react";
++import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+
+ import { observeIntersection } from "../../lib/observeIntersection";
+ import { cn } from "../../lib/utils";
+@@ -20,7 +20,11 @@
+   readonly revision?: string | null | undefined;
+   readonly preload?: "visible" | "metadata" | undefined;
+   readonly autoPlay?: boolean | undefined;
++  readonly initialTime?: number | null | undefined;
++  readonly disableNativeFullscreen?: boolean | undefined;
++  readonly hideNativeControls?: boolean | undefined;
+   readonly onOpen?: (() => void) | undefined;
++  readonly overlayActions?: ReactNode | undefined;
+   readonly className?: string | undefined;
+   readonly videoClassName?: string | undefined;
+   readonly stateClassName?: string | undefined;
+@@ -39,7 +43,11 @@
+   revision = null,
+   preload = "visible",
+   autoPlay = false,
++  initialTime = null,
++  disableNativeFullscreen = false,
++  hideNativeControls = false,
+   onOpen,
++  overlayActions,
+   className,
+   videoClassName,
+   stateClassName,
+@@ -58,6 +66,7 @@
+   const [retrying, setRetrying] = useState(false);
+   const [loadAttempt, setLoadAttempt] = useState(0);
+   const [preloadedSrc, setPreloadedSrc] = useState<string | null>(null);
++  const appliedInitialTimeRef = useRef(false);
+   const src = playbackSource?.src ?? latestSrc;
+   const sourceRevision = playbackSource === null ? revision : playbackSource.revision;
+   const failed = src !== null ? failedSrc === src : sourceFailed;
+@@ -134,6 +143,7 @@
+   const player = (
+     <span
+       ref={observePreload}
++      data-media-video-player="true"
+       className={cn("relative inline-block align-middle", className)}
+       style={style}
+       data-markdown-copy={copyMarkdown}
+@@ -170,13 +180,21 @@
+           key={loadAttempt}
+           ref={attachVideo}
+           src={src}
++          crossOrigin={actionsSource?.asset && !src.startsWith("blob:") ? "anonymous" : undefined}
+           aria-label={label || gt`Video preview`}
+           aria-hidden={onOpen ? true : undefined}
+           autoPlay={onOpen ? false : autoPlay}
+-          controls={!onOpen}
++          controls={!onOpen && !hideNativeControls}
++          controlsList={disableNativeFullscreen ? "nofullscreen" : undefined}
+           muted={onOpen ? true : undefined}
+           playsInline
+-          preload={preload === "metadata" || preloaded ? "metadata" : "none"}
++          preload={
++            src.startsWith("blob:")
++              ? "auto"
++              : preload === "metadata" || preloaded
++                ? "metadata"
++                : "none"
++          }
+           className={cn(
+             "aspect-video max-h-full w-full bg-black object-contain",
+             onOpen && "pointer-events-none",
+@@ -184,7 +202,26 @@
+           )}
+           style={style}
+           onLoadedMetadata={(event) => {
+-            prepareVideoFirstFrame(event.currentTarget);
++            const video = event.currentTarget;
++            if (
++              !appliedInitialTimeRef.current &&
++              initialTime !== null &&
++              Number.isFinite(initialTime) &&
++              initialTime > 0
++            ) {
++              appliedInitialTimeRef.current = true;
++              try {
++                const target =
++                  Number.isFinite(video.duration) && video.duration > 0
++                    ? Math.min(initialTime, Math.max(0, video.duration - 0.0001))
++                    : initialTime;
++                video.currentTime = target;
++              } catch {
++                prepareVideoFirstFrame(video);
++              }
++            } else {
++              prepareVideoFirstFrame(video);
++            }
+             if (sourceRevision !== null) setPlaybackSource({ src, revision: sourceRevision });
+           }}
+           onPlay={() => {
+@@ -207,6 +244,7 @@
+           style={style}
+         />
+       )}
++      {!onOpen && src !== null && !failed ? overlayActions : null}
+       {onOpen ? (
+         <button
+           type="button"
+--- a/apps/web/src/components/ChatMarkdown.tsx
++++ b/apps/web/src/components/ChatMarkdown.tsx
+@@ -2188,6 +2188,8 @@
+             originalUrl={originalUrl}
+             style={authoredSizeStyle}
+             actionsSource={actionsSource}
++            onImageExpand={imageExpand}
++            threadKey={threadRef ? scopedThreadKey(threadRef) : undefined}
+           />
+         );
+       }
+--- a/apps/web/src/components/chat/ChatMarkdownMedia.tsx
++++ b/apps/web/src/components/chat/ChatMarkdownMedia.tsx
+@@ -37,8 +37,10 @@
+ import { readProject, readThreadShell } from "../../state/entities";
+ import { cancelDetachedImage } from "../media/cancelDetachedImage";
+ import { MediaActions, type MediaActionSource } from "../media/MediaActions";
+-import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+-import type { ExpandedImagePreview } from "./ExpandedImagePreview";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { setPendingVideoOpenIntent } from "../../plugins/video-markup/frameCapture";
++import { VideoMarkupPlayer } from "../../plugins/video-markup/VideoMarkupPlayer";
++import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
+ import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery";
+
+ const CHAT_MARKDOWN_MEDIA_MAX_WIDTH_CLASS_NAME = "max-w-[min(100%,30rem)]";
+@@ -365,16 +367,45 @@
+   readonly alt: string;
+   readonly copyMarkdown: string | undefined;
+   readonly originalUrl?: string | undefined;
++  readonly srcFragment?: string | undefined;
+   readonly sourceFailed?: boolean | undefined;
+   readonly unavailableDetail?: string | undefined;
+   readonly style?: CSSProperties | undefined;
+   readonly mediaIdentity?: string | undefined;
+   readonly actionsSource?: MediaActionSource | undefined;
+   readonly onRetry?: (() => Promise<unknown>) | undefined;
++  readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
++  readonly threadKey?: string | undefined;
+ }) {
++  const handleExpand = props.onImageExpand
++    ? (video: HTMLVideoElement | null) => {
++        const currentTime =
++          video && Number.isFinite(video.currentTime) && video.currentTime > 0
++            ? video.currentTime
++            : null;
++        const wasPlaying = video ? !video.paused && !video.ended : false;
++        const name = props.alt.trim() || props.actionsSource?.name || "video";
++        if (video && !video.paused) video.pause();
++        const item: ExpandedImageItem = {
++          src: props.src,
++          name,
++          type: "video",
++          autoPlay: wasPlaying,
++          ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
++          ...(props.srcFragment ? { srcFragment: props.srcFragment } : {}),
++          ...(props.actionsSource ? { actionsSource: props.actionsSource } : {}),
++        };
++        if (currentTime !== null) {
++          setPendingVideoOpenIntent(item, { initialTime: currentTime });
++        }
++        props.onImageExpand?.({ images: [item], index: 0 });
++      }
++    : undefined;
+   return (
+-    <MediaVideoPlayer
++    <VideoMarkupPlayer
+       key={props.mediaIdentity ?? props.copyMarkdown ?? props.src}
++      mode="inline"
++      threadKey={props.threadKey}
+       src={props.src}
+       sourceFailed={props.sourceFailed}
+       unavailableDetail={props.unavailableDetail}
+@@ -393,6 +424,7 @@
+       )}
+       onRetry={props.onRetry}
+       actionsSource={props.actionsSource}
++      onExpand={handleExpand}
+     />
+   );
+ }
+@@ -572,6 +604,10 @@
+   });
+
+   if (props.kind === "video") {
++    const assetThreadKey =
++      resource._tag === "media-file" || resource._tag === "workspace-file"
++        ? scopedThreadKey({ environmentId: props.environmentId, threadId: resource.threadId })
++        : undefined;
+     return (
+       <ChatMarkdownVideo
+         src={src}
+@@ -580,11 +616,14 @@
+         alt={props.alt}
+         copyMarkdown={props.copyMarkdown}
+         originalUrl={props.originalUrl}
++        srcFragment={props.srcFragment}
+         style={props.style}
+         mediaIdentity={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
+         // Re-signing cannot grant the file access this connection lacks.
+         onRetry={missingFileAccess ? undefined : refreshAssetUrl}
+         actionsSource={actionsSource}
++        onImageExpand={props.onImageExpand}
++        threadKey={assetThreadKey}
+       />
+     );
+   }
+--- a/apps/web/src/components/chat/ExpandedImageDialog.tsx
++++ b/apps/web/src/components/chat/ExpandedImageDialog.tsx
+@@ -19,7 +19,8 @@
+ import { OpenMediaLink } from "../media/OpenMediaLink";
+ import { MediaActions, type MediaActionSource, useMediaActions } from "../media/MediaActions";
+ import type { AttachPreviewFile } from "../media/mediaContent";
+-import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
++import { getPendingVideoOpenIntent } from "../../plugins/video-markup/frameCapture";
++import { VideoMarkupPlayer } from "../../plugins/video-markup/VideoMarkupPlayer";
+ import { isContextMenuOpen } from "../../contextMenuFallback";
+ import {
+   SnapShotAccessibilityData,
+@@ -45,6 +46,7 @@
+ import { useOwnerWindow } from "../../lib/ownerWindow";
+
+ interface ExpandedImageDialogProps {
++  threadKey?: string | undefined;
+   preview: ExpandedImagePreview;
+   onClose: () => void;
+   onAttachFile?: AttachPreviewFile | undefined;
+@@ -104,32 +106,51 @@
+   return mediaMimeType(item.src ?? "") ?? undefined;
+ }
+
+-function ExpandedVideo({ item }: { readonly item: ExpandedImageItem }) {
++function ExpandedVideo({
++  item,
++  threadKey,
++  onAttachFallback,
++  readMediaFile,
++}: {
++  readonly item: ExpandedImageItem;
++  readonly threadKey?: string | undefined;
++  readonly onAttachFallback?: AttachPreviewFile | undefined;
++  readonly readMediaFile?: (() => Promise<File>) | undefined;
++}) {
+   const asset = item.actionsSource?.asset;
+   const assetUrl = useAssetUrlState(asset?.environmentId ?? null, asset?.resource ?? null);
+   const refreshAssetUrl = useAssetUrlRefresh(asset?.environmentId ?? null, asset?.resource ?? null);
++  const initialTime = getPendingVideoOpenIntent(item)?.initialTime ?? null;
+   const src = asset
+     ? assetUrl._tag === "Success"
+       ? assetUrl.url + (item.srcFragment ?? "")
+       : null
+     : item.src;
+   return (
+-    <MediaVideoPlayer
++    <VideoMarkupPlayer
++      mode="expanded"
++      threadKey={threadKey}
+       src={src}
+       label={item.name}
++      draftFileId={item.draftFileId}
+       sourceFailed={assetUrl._tag === "Failure"}
+       originalUrl={item.originalUrl}
+       preload="metadata"
+       autoPlay={item.autoPlay ?? true}
++      initialTime={initialTime}
+       className="block max-h-[var(--media-height)] max-w-[var(--media-width)] text-center"
+       videoClassName="aspect-auto max-h-[var(--media-height)] w-auto max-w-[var(--media-width)] rounded-lg border border-border/70 shadow-2xl"
+       stateClassName={EXPANDED_MEDIA_STATE_CLASS_NAME}
+       onRetry={asset ? refreshAssetUrl : undefined}
++      actionsSource={item.actionsSource}
++      onAttachFallback={onAttachFallback}
++      readMediaFile={readMediaFile}
+     />
+   );
+ }
+
+ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
++  threadKey,
+   preview,
+   onClose,
+   onAttachFile,
+@@ -204,6 +225,7 @@
+       }
+     : source;
+
++  const { readAttachmentFile, canReadMedia } = useMediaActions(actionsSource);
+   const exitEdit = () => {
+     // Commit the exit before focusing so the hidden header and its draw button show again.
+     flushSync(() => {
+@@ -267,6 +289,10 @@
+       open
+       onOpenChange={(open, eventDetails) => {
+         if (open) return;
++        if (document.fullscreenElement) {
++          eventDetails.cancel();
++          return;
++        }
+         // Escape belongs to an open context menu first.
+         if (eventDetails.reason === "escape-key" && isContextMenuOpen()) {
+           eventDetails.cancel();
+@@ -414,7 +440,13 @@
+               </Button>
+             </div>
+             {item.type === "video" ? (
+-              <ExpandedVideo key={index} item={item} />
++              <ExpandedVideo
++                key={index}
++                item={item}
++                threadKey={threadKey}
++                onAttachFallback={onAttachFile}
++                readMediaFile={canReadMedia ? readAttachmentFile : undefined}
++              />
+             ) : showingAccessibilityDetails ? (
+               accessibilityDetails ? (
+                 <SnapShotAccessibilityData
+@@ -533,6 +565,7 @@
+   return (
+     <ExpandedImageDialog
+       key={expandedImageKey(preview)}
++      threadKey={threadKey}
+       preview={preview}
+       onClose={closeExpandedImagePreview}
+       onAttachFile={fromTimeline ? onAttachFile : undefined}
+--- a/apps/web/src/components/chat/ExpandedImagePreview.tsx
++++ b/apps/web/src/components/chat/ExpandedImagePreview.tsx
+@@ -28,6 +28,7 @@
+   type?: "video";
+   /** Revoke this owned object URL; other blob URLs belong to the timeline. */
+   ownsSrc?: boolean;
++  draftFileId?: string;
+   source?: SnapShotSource;
+   onCopySnapshot?: (() => Promise<void>) | undefined;
+   /** Draft images can be drawn on in place; only they have bytes to replace. */
+@@ -182,6 +183,7 @@
+           name: selected.name,
+           type: "video",
+           ownsSrc: true,
++          draftFileId: selected.id,
+         },
+       ],
+       index: 0,
+--- a/apps/web/src/composerDraftStore.ts
++++ b/apps/web/src/composerDraftStore.ts
+@@ -268,6 +268,39 @@
+   return text;
+ }
+
++// Only frames committed to IndexedDB can be regenerated from their matching draft lines.
++export const recoverableVideoMarkupImages = new Map<string, { threadKey: string; prefix: string }>();
++
++function writeComposerDraft(name: string, write: ComposerDraftWrite): ComposerDraftWrite {
++  try {
++    composerDraftImages.write(name, write.text, write.images);
++    return write;
++  } catch (error) {
++    if (!(error instanceof DOMException && error.name === "QuotaExceededError")) throw error;
++    const draftsByThreadKey = { ...write.merged.draftsByThreadKey };
++    let changed = false;
++    for (const [key, draft] of Object.entries(draftsByThreadKey)) {
++      const attachments = draft.attachments.filter(({ id }) => {
++        const source = recoverableVideoMarkupImages.get(id);
++        if (source?.threadKey !== key) return true;
++        return !draft.prompt.split("\n").some(
++          (line) => line === source.prefix || line.startsWith(source.prefix + " "),
++        );
++      });
++      if (attachments.length !== draft.attachments.length) {
++        changed = true;
++        draftsByThreadKey[key] = { ...draft, attachments };
++      }
++    }
++    if (!changed) throw error;
++    const merged = { ...write.merged, draftsByThreadKey };
++    const { state, images } = composerDraftImages.extract(merged);
++    const text = JSON.stringify({ state, version: COMPOSER_DRAFT_STORAGE_VERSION });
++    composerDraftImages.write(name, text, images);
++    return { ...write, merged, text, images };
++  }
++}
++
+ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
+   {
+     getItem: (name) => {
+@@ -282,8 +315,7 @@
+         if (composerDraftPendingWrite?.text !== text) {
+           composerDraftBaseStorage.setItem(name, text);
+         } else {
+-          composerDraftImages.write(name, text, composerDraftPendingWrite.images);
+-          composerDraftLastWrite = composerDraftPendingWrite;
++          composerDraftLastWrite = writeComposerDraft(name, composerDraftPendingWrite);
+           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
+           confirmWrittenAttachments(composerDraftLastWrite.merged);
+         }
+@@ -2967,7 +2999,8 @@
+       ...(persistedDraft.previewAnnotations ?? []).map(previewAnnotationContextReference),
+       ...(persistedDraft.threadContexts ?? []).map(threadContextReference),
+       ...(persistedDraft.environmentContexts ?? []).map(environmentContextReference),
+-      ...files.map(fileContextReference),
++      // A video has a separate playable tile. Respect removal of its inline reference on undo.
++      ...files.filter((file) => videoMimeType(file) === null).map(fileContextReference),
+     ]),
+     images,
+     files,
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -5,6 +5,7 @@
+ import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+ import { VoiceInputSetup } from "./VoiceInputSetup";
+ import { useComposerTypingGuard } from "./useComposerTypingGuard";
++import { VideoMarkupSummary } from "../../plugins/video-markup/VideoMarkupSummary";
+ import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
+ import type { ComposerAttachmentInsertion } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
+ import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
+@@ -5342,6 +5343,12 @@
+                 )}
+                 {composerAttachmentMediaRow}
+                 {composerAttachmentFileList}
++                {!activePendingProgress && queuedEditOwnsComposer && !activeEditingQueuedAttachments && (
++                  <VideoMarkupSummary
++                    threadKey={scopedThreadKey(routeThreadRef)}
++                    onExpand={onExpandImage}
++                  />
++                )}
+               </div>
+
+               <div
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -1,4 +1,6 @@
+ import * as Equal from "effect/Equal";
++import { expandVideoMarkupPrompt, getVideoMarkupSyncStatus } from "../../plugins/video-markup/videoMarkupStore";
++import { vmText } from "../../plugins/video-markup/videoMarkupLocale";
+ import { type M, useMessages, msg } from "gt-react";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+
+@@ -664,6 +666,18 @@
+         };
+       }
+     }
++    // Only the outgoing snapshot gets coordinates. The editable draft stays compact.
++    const markupKey = queuedRunEdit.isEditing ? composerTargetKey(composerDraftTarget) : routeThreadKey;
++    const markupStatus = getVideoMarkupSyncStatus(markupKey);
++    if (markupStatus !== "synced") {
++      toastManager.add({
++        type: "warning",
++        title: markupStatus === "pending"
++          ? vmText("正在准备批注截图，请稍后再发送。", "Video frames are still being prepared. Send again when ready.")
++          : vmText("批注截图未能加入草稿，请重试或删除对应批注。", "Some frames could not be attached. Retry or remove the affected marks."),
++      });
++      return;
++    }
+     const startDraftAttachmentUploads = (
+       attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
+     ) => {
+@@ -707,7 +721,7 @@
+     if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
+       const replyTo =
+         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+-      const prompt = withReplyReference(sideChatCommand.prompt, replyTo);
++      const prompt = withReplyReference(expandVideoMarkupPrompt(markupKey, sideChatCommand.prompt), replyTo);
+       const { sendableTerminalContexts, hasSendableContent } = deriveComposerSendState({
+         prompt,
+         imageCount: sendCtx.images.length + sendCtx.files.length,
+@@ -912,7 +926,8 @@
+       : promptAtSend;
+     const replyTo =
+       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
+-    const promptForSend = withReplyReference(draftPrompt, replyTo);
++    const markupPrompt = expandVideoMarkupPrompt(markupKey, draftPrompt);
++    const promptForSend = withReplyReference(markupPrompt, replyTo);
+     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
+     if (queuedRunEdit.isEditing) {
+       // A queued message stays in its thread, so saving `/side` would send it to main.
+@@ -1973,13 +1988,16 @@
+           }),
+         );
+       } else {
+-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
++        const retrySnapshot = markupPrompt === draftPrompt
++          ? sendSnapshot
++          : { ...sendSnapshot, draftText: draftPrompt };
++        const retryComposerImages = restoreComposerDraft(composerDraftTarget, retrySnapshot);
+         if (wasFollowUpDraft) markFollowUpDraft(composerDraftTarget);
+         const cursor = collapseExpandedComposerCursor(
+-          sendSnapshot.draftText,
+-          sendSnapshot.draftText.length,
++          retrySnapshot.draftText,
++          retrySnapshot.draftText.length,
+         );
+-        if (writeToEditor(sendSnapshot.draftText, { cursor, detectTrigger: true })) {
++        if (writeToEditor(retrySnapshot.draftText, { cursor, detectTrigger: true })) {
+           composerImagesRef.current = retryComposerImages;
+           composerFilesRef.current = composerFilesSnapshot;
+           composerTerminalContextsRef.current = composerTerminalContextsSnapshot;

@@ -2,50 +2,39 @@
 
 # video-markup
 
-**An enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code)** that lets you box-select or freehand-mark regions directly on videos while watching — with zero Photoshop toolbars, zero mode switching, numbered multi-box AI coordinates, and live bidirectional draft sync straight into your chat composer.
+**A video review enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Drag a box while watching, press Enter to add a note, then Enter again to resume. Screenshots and comments go into the current chat draft. You decide when to send.
 
-Also ships as a standalone, framework-light TypeScript core + React component (`VideoMarkupPlayer`) you can drop into any web app.
+[Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Install in T3 Code](integrations/t3-code/README.md)
 
-**[Try the Live Interactive Demo →](https://popcornnnnnnnn.github.io/video-markup/)**
+![Video player with an editable review draft](docs/preview.png)
 
-![video-markup live demo preview](docs/preview.png)
+## Review while watching
 
-## Why
-
-Reviewing AI-generated videos (9:16 portrait clips, walkthroughs, screen recordings) shouldn't feel like exporting screenshots into a separate editor. **video-markup** keeps your native watching flow untouched:
-
-| Gesture / Feature | Behavior |
+| Gesture | Result |
 | --- | --- |
-| **Click on video** | Native play / pause (never hijacked) |
-| **Drag (> 6px)** | Freezes at the exact press-down frame and draws a high-contrast coral-red selection box directly on the video |
-| **`Shift + Drag` (zero-UI freehand)** | Switches smoothly into a freehand pen with zero extra toolbar buttons |
-| **Multi-box auto-numbering (`1`, `2`, `3`)** | Drawing 2+ boxes on the same frame automatically adds crisp numbered badges and outputs matching `(#1 14%,22%→46%,62%; #2 56%,56%→88%,84%)` coordinates for AI |
-| **Bidirectional draft sync** | Deleting a synced thumbnail in the composer draft immediately removes its red dot on the video; sending/clearing resets the video cleanly |
-| **Per-line anchor prompt sync** | Updates, inserts, or removes only the changed mark's line — manual edits you make to other lines in the composer are never overwritten |
-| **Mouse Back / `⌘Z` / `Ctrl+Z`** | Undo one stroke at a time. Removing the last stroke on a frame clears its screenshot and comment. After the last marked frame, T3 Code also removes the standalone filename line and keeps the video attachment and any references in your own text. |
-| **`←` / `→` (`Shift + ←/→`) while paused** | Instant visual frame nudge (`1/30s` or `0.25s` with Shift) with 120ms debounced frame re-capture |
-| **`‹ 1/3 ›` long-video mark switcher** | Cycle effortlessly through closely spaced marks in long videos |
-| **`F` or expanded mode (zero subtitle blind zone)** | Hides native `<video controls>`, expands the gesture surface to 100% full-frame so bottom subtitles are box-selectable, and places a sleek dark slim control bar (play/pause, seek scrub bar with red mark dots, time, mute, `1×–2×` speed cycle, fullscreen) strictly below the video |
+| Click or Space | Play or pause. Press F for fullscreen. |
+| Drag on the picture | Freeze the frame and draw a box. Hold Shift to draw freehand. |
+| Drag a box or a handle | Move or resize it. Select different regions on the same frame to edit their notes. |
+| ← / → while paused | Inspect adjacent frames. Hold Shift for 0.25-second steps or Option / Alt to move the selected frame mark. |
+| Shift-drag on the markup timeline | Select a clip and attach the start, middle and end frames. |
+| Hover a marker or click a draft timestamp | Preview a mark or jump back to the original frame. |
+| ⌘ / Ctrl + Z or mouse Back | Undo a change. Undoing the final stroke removes the screenshot and comment together and keeps the video. |
+| ⌘ / Ctrl + Shift + Z or mouse Forward | Redo. Text fields keep their own undo shortcuts. |
 
-Every stroke and note **syncs live in place** into your composer draft (annotated PNG with top-left timecode badge + chronological `[clip.mp4 @ 00:01.24s] (#1 ...; #2 ...) ...` lines). Close the preview whenever you finish watching — your feedback is already waiting in the chat input.
+Drafts show timestamps and notes. Sending adds the filename, region numbers and coordinates. Retry or remove a failed capture. Editable marks are saved in local IndexedDB. Keep the source video available. Frame stepping uses the video index when supported and estimates cadence otherwise.
 
-## Install as a T3 Code Enhancement Plugin
+## Install in T3 Code
 
-See [`integrations/t3-code/README.md`](integrations/t3-code/README.md) for the complete Custom Frontend setup.
+This community plugin uses T3 Code Desktop’s Custom Frontend feature. See the [compatible revision, build and rollback instructions](integrations/t3-code/README.md). From this repository, check for conflicts and apply the plugin.
 
 ```bash
-chmod +x integrations/t3-code/install.sh
+./integrations/t3-code/install.sh --check /path/to/t3code
 ./integrations/t3-code/install.sh /path/to/t3code
 ```
 
-Then wire the 4 lightweight hooks listed in `integrations/t3-code/README.md`, build `apps/web`, and load the `dist/` folder via **View → Use Custom Frontend…** in T3 Code Desktop.
-
-- Works on **inline chat videos**, **expanded lightbox previews**, and **true fullscreen** (all three share the exact same marks).
-- Automatically reconciles marks bidirectionally with `useComposerDraftStore`.
-- Handles cross-origin local asset URLs (`t3code://app` → `http://127.0.0.1:<port>/api/assets/...`) via `crossOrigin="anonymous"` plus automatic CORS/blob fallback.
-- Contains zero private environment IDs or external dependencies.
-
 ## Standalone React / Web Usage
+
+Pass a unique `persistenceKey` per draft and video to opt into local restoration. The standalone `onSyncPromptLine` adapter below includes coordinates. Return `false` or reject the attachment promise to report a failed sync. The demo simulates sending locally.
 
 ```tsx
 import { VideoMarkupPlayer, VideoMarkupStore, syncPromptLine } from "video-markup";

@@ -146,15 +146,55 @@ try {
     await page.mouse.up();
     await page.waitForTimeout(300);
 
-    const promptAfterTwoBoxes = await page.locator(".draft-textarea").inputValue();
-    if (!promptAfterTwoBoxes.includes("#1 ") || !promptAfterTwoBoxes.includes("#2 ")) {
-      errors.push(`Multi-box prompt missing #1/#2 coords: ${promptAfterTwoBoxes}`);
+    await page.keyboard.press("Enter");
+    await page.locator(".vm-note-input").fill("Second");
+    await page.keyboard.press("Escape");
+    await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.3);
+    await page.locator(".vm-note-input").fill("First");
+    await page.keyboard.press("Escape");
+    const promptAfterTwoBoxes = await page.locator(".draft-summary").textContent();
+    if (!promptAfterTwoBoxes.includes("#1 First") || !promptAfterTwoBoxes.includes("#2 Second") || promptAfterTwoBoxes.includes("%")) {
+      errors.push(`Compact summary did not preserve the two separate notes: ${promptAfterTwoBoxes}`);
     }
     const thumbCount = await page.locator(".draft-thumb").count();
     if (thumbCount !== 1) {
       errors.push(`Expected 1 merged thumbnail for 2 boxes on same frame, got ${thumbCount}`);
     }
 
+    const drag = async (x1, y1, x2, y2) => {
+      await page.mouse.move(box.x + box.width * x1, box.y + box.height * y1);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * x2, box.y + box.height * y2, { steps: 5 });
+      await page.mouse.up();
+    };
+    await drag(.2,.3,.24,.34);
+    await drag(.46,.59,.5,.65);
+    await page.keyboard.press("Control+z");
+    await page.keyboard.press("Control+Shift+z");
+    await page.waitForSelector(".vm-status svg", { timeout: 5000 });
+    await page.locator(".vm-dot").hover();
+    await page.waitForSelector(".vm-preview img", { timeout: 3000 });
+    await page.reload({waitUntil: "networkidle"});
+    await page.waitForSelector(".draft-thumb", { timeout: 5000 });
+    await page.locator(".draft-jump").click();
+    await page.waitForSelector(".vm-note-input", { timeout: 3000 });
+    if (!(await page.locator(".draft-summary").textContent()).includes("#1 First")) errors.push("Editable notes not restored");
+    await page.locator(".vm-note-input").press("Enter");
+    await page.waitForFunction(() => !document.querySelector("video").paused, undefined, {timeout: 3000});
+    await page.evaluate(() => document.querySelector("video").pause());
+    await page.locator("[data-send-draft]").click();
+    const payload = await page.locator(".draft-payload").textContent();
+    if (!payload.includes("#1 19%,24%→50%,65%") || !payload.includes("#2 Second")) {
+      errors.push("Resized and moved box missing from expanded payload: " + payload);
+    }
+    await page.mouse.move(box.x + 40, box.y + 50);
+    const before = await page.locator("video").evaluate(v => v.currentTime);
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(t => document.querySelector("video").currentTime > t, before, {timeout:3000});
+    const after = await page.locator("video").evaluate(v => v.currentTime);
+    if (Math.abs((Math.floor(before * 25 + 0.001) + 1) / 25 - after) > .001) errors.push("Not one exact frame");
+    await drag(.15,.2,.42,.55);
+    await page.waitForSelector(".draft-thumb", { timeout: 5000 });
     // Bidirectional sync: click × on thumbnail -> removes mark & clears rail + prompt
     await page.locator(".draft-thumb").first().hover();
     await page.locator("[data-remove-thumb]").first().click();
@@ -176,8 +216,8 @@ try {
     await page.mouse.up();
     await page.keyboard.up("Shift");
     await page.waitForSelector(".draft-thumb", { timeout: 5000 });
-    const promptAfterFreehand = await page.locator(".draft-textarea").inputValue();
-    if (!promptAfterFreehand.includes("(box ")) {
+    const promptAfterFreehand = await page.locator(".draft-summary").textContent();
+    if (!promptAfterFreehand.includes("Selected area")) {
       errors.push(`Shift+drag freehand did not sync coordinates: ${promptAfterFreehand}`);
     }
 
@@ -191,6 +231,20 @@ try {
       );
     }
 
+    const track = await page.locator(".vm-scrub").boundingBox();
+    await page.keyboard.down("Shift");
+    await page.mouse.move(track.x + track.width * .2, track.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(track.x + track.width * .8, track.y + 8, {steps:6});
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await page.waitForSelector(".draft-thumb:nth-child(3)", {timeout:6000});
+    await page.locator(".vm-note-input").fill("Cut faster");
+    await page.locator("[data-send-draft]").click();
+    const range = await page.locator(".draft-payload").textContent();
+    if (!range.includes("–") || !range.includes("Cut faster")) errors.push("Range missing: " + range);
+    await page.reload({waitUntil:"networkidle"});
+    if (await page.locator(".draft-thumb").count()) errors.push("Sent marks returned after reload");
     await page.close();
   }
 
@@ -201,7 +255,7 @@ try {
     process.exitCode = 1;
   } else {
     console.log(
-      `Verified ${cases.length} visual states + interactive multi-box/freehand/bidirectional sync with 0 errors. Preview saved to docs/preview.png.`,
+      `Verified ${cases.length} visual states + interactive box editing, redo, persistence, ranges, frame stepping and draft sync with 0 errors. Preview saved to docs/preview.png.`,
     );
   }
 } finally {

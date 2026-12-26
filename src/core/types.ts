@@ -5,6 +5,7 @@ export interface MarkupPoint {
 
 export interface FreehandStroke {
   readonly id: string;
+  readonly note?: string;
   readonly kind?: "box" | "freehand" | undefined;
   readonly points: ReadonlyArray<MarkupPoint>;
 }
@@ -25,6 +26,12 @@ export interface VideoMarkupMark {
   readonly note: string;
   readonly baseFrame: CapturedVideoFrame;
   readonly updatedAt: number;
+  readonly range?: {
+    readonly end: number;
+    readonly middleFrame: CapturedVideoFrame;
+    readonly endFrame: CapturedVideoFrame;
+  };
+  readonly syncState?: "pending" | "synced" | "failed" | "local";
   readonly lastPromptLine?: string | undefined;
 }
 
@@ -43,8 +50,8 @@ export interface PromptLineSyncUpdate {
 }
 
 export interface DraftSyncAdapter {
-  /** Called whenever a mark's rendered PNG is created or updated in place. */
-  readonly onUpsertImage: (imageId: string, file: File, mark: VideoMarkupMark) => void;
+  /** Return false or reject to signal a failed attachment. Async adapters are awaited. */
+  readonly onUpsertImage: (imageId: string, file: File, mark: VideoMarkupMark) => unknown;
   /** Called when a mark is undone to empty or deleted. */
   readonly onRemoveImage: (imageId: string) => void;
   /** Preferred per-line anchor sync that preserves manual edits to other lines. */

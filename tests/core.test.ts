@@ -148,7 +148,7 @@ describe("per-line anchor prompt sync", () => {
     store.addStroke({
       videoKey: "vid-anchor",
       mediaName: "clip.mp4",
-      time: 3.55,
+      time: 3.5,
       stroke: { id: "s3", kind: "box", points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] },
       baseFrame: FAKE_FRAME,
       adapter,
@@ -295,11 +295,11 @@ describe("VideoMarkupStore legacy block adapter & freehand/box strokes", () => {
       "Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (box 10%,10%→40%,40%) (selected area)",
     );
 
-    // Second stroke (freehand) within 0.2s merges into the same mark
+    // Second stroke (freehand) at the same timestamp merges into the same mark
     const m2 = store.addStroke({
       videoKey: "vid-1",
       mediaName: "clip.mp4",
-      time: 2.25,
+      time: 2.15,
       stroke: {
         id: "s2",
         kind: "freehand",
@@ -360,7 +360,7 @@ describe("VideoMarkupStore legacy block adapter & freehand/box strokes", () => {
     });
     const marks = store.getMarks("vid-2");
     expect(marks.map((m) => m.time)).toEqual([1.2, 9.5]);
-    expect(findMarkNearTime(marks, 1.3)?.time).toBe(1.2);
+    expect(findMarkNearTime(marks, 1.3, 0.11)?.time).toBe(1.2);
     expect(findMarkNearTime(marks, 5.0)).toBeNull();
     expect(formatMarksPromptBlock("demo.mp4", marks)).toBe(
       [
@@ -368,5 +368,79 @@ describe("VideoMarkupStore legacy block adapter & freehand/box strokes", () => {
         "[demo.mp4 @ 00:09.50s] (box 10%,10%→20%,20%) (selected area)",
       ].join("\n"),
     );
+  });
+});
+
+describe("review gestures and attachment status", () => {
+  const input = {
+    videoKey: "video", mediaName: "clip.mp4", time: 2,
+    stroke: { id: "one", kind: "box", points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
+    baseFrame: FAKE_FRAME,
+  } as const;
+
+  it("keeps adjacent 60 fps frames distinct and restores removed per-box notes on redo", () => {
+    const store = new VideoMarkupStore();
+    const first = store.addStroke(input);
+    store.addStroke({ ...input, stroke: { ...input.stroke, id: "two" } });
+    store.setNote({ ...input, markId: first.id, strokeId: "two", note: "Caption" });
+    store.addStroke({ ...input, time: input.time + 1 / 60 });
+    expect(store.getMarks(input.videoKey)).toHaveLength(2);
+    store.undoLastStroke({ ...input, preferredMarkId: first.id });
+    expect(store.getMarks(input.videoKey)[0]!.strokes).toHaveLength(1);
+    store.redo(input);
+    expect(store.getMarks(input.videoKey)[0]!.strokes[1]?.note).toBe("Caption");
+    store.clearVideo(input.videoKey);
+    expect(store.redo(input)).toBeNull();
+  });
+
+  it("waits for attachment acceptance and supports retry after rejection", async () => {
+    const store = new VideoMarkupStore({ renderFrame: async () => makeFakeFile() });
+    const adapter = {
+      onUpsertImage: vi.fn().mockRejectedValueOnce(new Error("full")).mockResolvedValueOnce(true),
+      onRemoveImage: vi.fn(),
+    };
+    const mark = store.addStroke({ ...input, adapter });
+    const state = () => store.getMarks(input.videoKey)[0]?.syncState;
+    expect(state()).toBe("pending");
+    await vi.waitFor(() => expect(state()).toBe("failed"));
+    expect(store.isImageSynced(mark.imageId)).toBe(false);
+    store.retrySync({ ...input, adapter });
+    await vi.waitFor(() => expect(state()).toBe("synced"));
+    expect(store.isImageSynced(mark.imageId)).toBe(true);
+  });
+
+  it("removes a late async attachment after undo, without reviving the mark", async () => {
+    const store = new VideoMarkupStore({ renderFrame: async () => makeFakeFile() });
+    let release!: () => void;
+    const ids = new Set<string>();
+    const adapter = {
+      onUpsertImage: async (id: string) => {
+        await new Promise<void>(resolve => { release = resolve; });
+        ids.add(id);
+      },
+      onRemoveImage: (id: string) => { ids.delete(id); },
+    };
+    store.addStroke({ ...input, adapter });
+    await Promise.resolve();
+    store.undoLastStroke({ ...input, adapter });
+    release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(ids.size).toBe(0);
+    expect(store.getMarks(input.videoKey)).toHaveLength(0);
+  });
+
+  it("stores three images for a range and removes the whole group on external deletion", async () => {
+    const store = new VideoMarkupStore({ renderFrame: async () => makeFakeFile() });
+    const ids = new Set<string>();
+    const adapter = {
+      onUpsertImage: (id: string) => { ids.add(id); },
+      onRemoveImage: (id: string) => { ids.delete(id); },
+    };
+    const range = store.addRange({ ...input, adapter, start: 1, end: 3, frames: [FAKE_FRAME, FAKE_FRAME, FAKE_FRAME] });
+    await vi.waitFor(() => expect(ids.size).toBe(3));
+    ids.delete(range.imageId + "-middle");
+    store.reconcileExternalImages(input.videoKey, ids, adapter);
+    expect(ids.size).toBe(0);
+    expect(store.getMarks(input.videoKey)).toHaveLength(0);
   });
 });

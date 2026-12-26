@@ -1,11 +1,18 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import {
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import { vmText } from "./videoMarkupLocale";
+import { sameVideoFrame } from "./videoMarkupTiming";
+import { loadVideoMarkupBuckets, saveVideoMarkupBucket } from "./videoMarkupPersistence";
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { fileContextReference } from "../../lib/composerContextRecords";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { useComposerDraftStore } from "../../composerDraftStore";
+import { DraftId, resolveComposerDraftKey, useComposerDraftStore } from "../../composerDraftStore";
 import { releaseAttachmentUpload } from "../../lib/attachmentUploadQueue";
-import type { MediaActionSource } from "../../components/media/MediaActions";
 import { formatTimecode, type CapturedMediaFrame } from "./frameCapture";
+import type { MediaActionSource } from "../../components/media/MediaActions";
 
 export interface MarkupPoint {
   readonly x: number;
@@ -16,9 +23,18 @@ export interface FreehandStroke {
   readonly id: string;
   readonly kind?: "box" | "freehand" | undefined;
   readonly points: ReadonlyArray<MarkupPoint>;
+  readonly note?: string | undefined;
 }
 
+type SyncStatus = "pending" | "synced" | "error";
+type ThreadKey = string | null | undefined;
+type Fallback = (readFile: () => Promise<File>) => Promise<void>;
+
 export interface VideoMarkupMark {
+  readonly syncStatus: SyncStatus;
+  readonly endTime?: number | undefined;
+  readonly rangeFrames?: readonly CapturedMediaFrame[] | undefined;
+  readonly imageIds: readonly string[];
   readonly id: string;
   readonly imageId: string;
   readonly time: number;
@@ -27,153 +43,65 @@ export interface VideoMarkupMark {
   readonly note: string;
   readonly baseFrame: CapturedMediaFrame;
   readonly updatedAt: number;
-  readonly lastPromptLine?: string | undefined;
+  readonly lastPromptLine: string;
 }
 
-export interface PromptLineSyncUpdate {
-  readonly clearedVideoKey?: string | undefined;
-  readonly prevLine: string | null;
-  readonly prevPrefix: string | null;
-  readonly nextLine: string | null;
-  readonly mediaName: string;
-}
-
-interface VideoMarkupBucket {
+export interface VideoMarkupBucket {
   readonly threadKey: string | null;
   readonly videoKey: string;
   readonly mediaName: string;
+  readonly compact?: boolean | undefined;
   readonly marks: ReadonlyArray<VideoMarkupMark>;
 }
 
-interface BadgeAnchor {
-  readonly label: string;
-  readonly x: number;
-  readonly y: number;
+interface VideoRef {
+  readonly threadKey: ThreadKey;
+  readonly videoKey: string;
 }
 
-export const MARK_TIME_MERGE_WINDOW_SEC = 0.2;
-const EMPTY_MARKS: ReadonlyArray<VideoMarkupMark> = [];
+interface MarkRef extends VideoRef {
+  readonly markId: string;
+}
 
+interface NewMark extends VideoRef {
+  readonly mediaName: string;
+  readonly time: number;
+  readonly onAttachFallback?: Fallback | undefined;
+}
+
+interface Change {
+  before: VideoMarkupMark | undefined;
+  after: VideoMarkupMark | undefined;
+}
+
+const EMPTY_MARKS: readonly VideoMarkupMark[] = [];
+const EMPTY_BUCKETS: readonly VideoMarkupBucket[] = [];
 const buckets = new Map<string, VideoMarkupBucket>();
+const sending = new Map<string, { draftKey: string; bucket: VideoMarkupBucket }>();
+const snapshots = new Map<string | null, readonly VideoMarkupBucket[]>();
+const history = new Map<string, { undo: Change[]; redo: Change[] }>();
 const listeners = new Set<() => void>();
-const syncSeqByMarkId = new Map<string, number>();
-const syncedImageIds = new Set<string>();
-let reconcilingExternal = false;
+const loads = new Map<string, Promise<void>>();
+const captures = new Map<string | null, number>();
+const renders = new Map<string, symbol>();
+let draftUnsubscribe: (() => void) | null = null;
+let writingDraft = false;
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
+function draftTarget(threadKey: string) {
+  return parseScopedThreadKey(threadKey) ?? DraftId.make(threadKey);
+}
+
+function readDraft(threadKey: string) {
+  return useComposerDraftStore.getState().getComposerDraft(draftTarget(threadKey));
+}
 
 function emit() {
   for (const listener of listeners) listener();
-}
-
-function clampPercent(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.round(Math.max(0, Math.min(1, value)) * 100);
-}
-
-export function formatStrokesCoords(
-  strokes: ReadonlyArray<FreehandStroke>,
-  locale: "zh" | "en" = "en",
-): string {
-  const boundsList: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
-  for (const stroke of strokes) {
-    if (stroke.points.length < 2) continue;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const pt of stroke.points) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y > maxY) maxY = pt.y;
-    }
-    boundsList.push({
-      x1: clampPercent(minX),
-      y1: clampPercent(minY),
-      x2: clampPercent(maxX),
-      y2: clampPercent(maxY),
-    });
-  }
-  if (boundsList.length === 0) return "";
-  if (boundsList.length === 1) {
-    const b = boundsList[0]!;
-    const label = locale === "zh" ? "区域" : "box";
-    return `(${label} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`;
-  }
-  return `(${boundsList.map((b, i) => `#${i + 1} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%`).join("; ")})`;
-}
-
-export function formatMarkPromptLine(
-  mediaName: string,
-  mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note">,
-  emptyLabel = "(selected area)",
-  locale: "zh" | "en" = "en",
-): string {
-  const coords = formatStrokesCoords(mark.strokes, locale);
-  const note = mark.note.trim() || emptyLabel;
-  return coords
-    ? `[${mediaName} @ ${mark.timecode}] ${coords} ${note}`
-    : `[${mediaName} @ ${mark.timecode}] ${note}`;
-}
-
-function extractTimecodeFromLine(line: string, mediaPrefix: string): string | null {
-  const trimmed = line.trimStart();
-  if (!trimmed.startsWith(mediaPrefix)) return null;
-  const closeIdx = trimmed.indexOf("]", mediaPrefix.length);
-  if (closeIdx === -1) return null;
-  return trimmed.slice(mediaPrefix.length, closeIdx);
-}
-
-export function syncPromptLine(
-  existingPrompt: string,
-  update: PromptLineSyncUpdate,
-): string {
-  const lines = existingPrompt.length > 0 ? existingPrompt.split("\n") : [];
-  let matchIdx = -1;
-
-  if (update.prevLine) {
-    const trimmedPrev = update.prevLine.trim();
-    matchIdx = lines.findIndex((line) => line === update.prevLine || line.trim() === trimmedPrev);
-  }
-  if (matchIdx === -1 && update.prevPrefix) {
-    const prefix = update.prevPrefix;
-    matchIdx = lines.findIndex((line) => line.trimStart().startsWith(prefix));
-  }
-
-  if (matchIdx !== -1) {
-    if (update.nextLine) {
-      lines[matchIdx] = update.nextLine;
-      return lines.join("\n");
-    }
-    lines.splice(matchIdx, 1);
-    return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  }
-
-  if (!update.nextLine) return existingPrompt;
-
-  const mediaPrefix = `[${update.mediaName} @ `;
-  const nextTimecode = extractTimecodeFromLine(update.nextLine, mediaPrefix);
-  const matchingIndices: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i]!.trimStart().startsWith(mediaPrefix)) matchingIndices.push(i);
-  }
-  if (matchingIndices.length > 0) {
-    if (nextTimecode !== null) {
-      for (const idx of matchingIndices) {
-        const lineTc = extractTimecodeFromLine(lines[idx]!, mediaPrefix);
-        if (lineTc !== null && lineTc > nextTimecode) {
-          lines.splice(idx, 0, update.nextLine);
-          return lines.join("\n");
-        }
-      }
-    }
-    const lastIdx = matchingIndices[matchingIndices.length - 1]!;
-    lines.splice(lastIdx + 1, 0, update.nextLine);
-    return lines.join("\n");
-  }
-
-  return existingPrompt.trim()
-    ? `${existingPrompt.trimEnd()}\n\n${update.nextLine}`
-    : update.nextLine;
 }
 
 const DRAFT_VIDEO_PREFIX = "draft-video:";
@@ -191,14 +119,17 @@ export function buildVideoMarkupKey(input: {
   const asset = input.actionsSource?.asset;
   const resource = asset?.resource;
   if (input.threadKey && asset && resource?._tag === "attachment") {
-    const draft = useComposerDraftStore.getState().draftsByThreadKey[input.threadKey];
+    const draft = readDraft(input.threadKey);
     const file = draft?.files.find(
-      (entry) => entry.uploadEnvironmentId === asset.environmentId &&
+      (entry) =>
+        entry.uploadEnvironmentId === asset.environmentId &&
         entry.uploadedAttachmentId === resource.attachmentId,
     );
     if (file) return DRAFT_VIDEO_PREFIX + file.id;
   }
-  if (asset) return `asset:${asset.environmentId}:${JSON.stringify(asset.resource)}`;
+  if (asset) {
+    return `asset:${asset.environmentId}:${JSON.stringify(asset.resource)}`;
+  }
   const ref = input.actionsSource?.reference;
   if (ref?.kind === "file") return `file:${ref.path}`;
   if (ref?.kind === "url") return `url:${ref.url}`;
@@ -210,7 +141,7 @@ export function buildVideoMarkupKey(input: {
 // Drop only the standalone chip for this draft video. Keep the file and inline prose.
 function withoutVideoChip(prompt: string, threadKey: string, videoKey?: string): string {
   if (!videoKey?.startsWith(DRAFT_VIDEO_PREFIX)) return prompt;
-  const draft = useComposerDraftStore.getState().draftsByThreadKey[threadKey];
+  const draft = readDraft(threadKey);
   const file = draft?.files.find((entry) => DRAFT_VIDEO_PREFIX + entry.id === videoKey);
   if (!file) return prompt;
   const chip = formatInlineContextReference(fileContextReference(file));
@@ -226,61 +157,268 @@ function bucketId(threadKey: string | null | undefined, videoKey: string): strin
   return `${threadKey ?? "__local__"}::${videoKey}`;
 }
 
-function ensureBucket(
-  threadKey: string | null | undefined,
-  videoKey: string,
-  mediaName: string,
-): VideoMarkupBucket {
-  const key = bucketId(threadKey, videoKey);
-  const existing = buckets.get(key);
-  if (existing) return existing;
-  const created: VideoMarkupBucket = {
-    threadKey: threadKey ?? null,
-    videoKey,
-    mediaName,
-    marks: EMPTY_MARKS,
-  };
-  buckets.set(key, created);
-  return created;
+function publish(bucket: VideoMarkupBucket, persist = true) {
+  const key = bucketId(bucket.threadKey, bucket.videoKey);
+  buckets.set(key, bucket);
+  snapshots.delete(bucket.threadKey);
+  if (persist && bucket.threadKey) saveVideoMarkupBucket(bucket);
+  emit();
 }
 
-export function getVideoMarks(
-  threadKey: string | null | undefined,
-  videoKey: string,
-): ReadonlyArray<VideoMarkupMark> {
+function ensureBucket(input: NewMark): VideoMarkupBucket {
+  ensureDraftSubscription();
+  const { threadKey, videoKey, mediaName } = input;
+  const existing = buckets.get(bucketId(threadKey, videoKey));
+  if (existing) return existing;
+  // Two attachments can share a filename and timecode. Give each a stable, readable
+  // label for the prompt anchor so editing one can't change the other.
+  const label = mediaName.replace(/[\r\n]/g, " ");
+  const names = new Set(
+    Array.from(buckets.values())
+      .filter((b) => b.threadKey === (threadKey ?? null))
+      .map((b) => b.mediaName),
+  );
+  let unique = label;
+  for (let n = 2; names.has(unique); n++) unique = `${label} (${n})`;
+  // The first attached video already has a filename chip in the editor.
+  // Reserve the short anchor for that video for the lifetime of this draft.
+  const compact = videoKey.startsWith(DRAFT_VIDEO_PREFIX) && names.size === 0;
+  return { threadKey: threadKey ?? null, videoKey, mediaName: unique, compact, marks: EMPTY_MARKS };
+}
+
+export function getVideoMarkupBuckets(threadKey: ThreadKey): readonly VideoMarkupBucket[] {
+  const scope = threadKey ?? null;
+  const cached = snapshots.get(scope);
+  if (cached) return cached;
+  const list = Array.from(buckets.values()).filter(
+    (bucket) => bucket.threadKey === scope && bucket.marks.length,
+  );
+  if (list.length === 0) return EMPTY_BUCKETS;
+  snapshots.set(scope, list);
+  return list;
+}
+
+export function getVideoMarks(threadKey: ThreadKey, videoKey: string): readonly VideoMarkupMark[] {
   return buckets.get(bucketId(threadKey, videoKey))?.marks ?? EMPTY_MARKS;
 }
 
-export function useVideoMarks(
-  threadKey: string | null | undefined,
-  videoKey: string,
-): ReadonlyArray<VideoMarkupMark> {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    () => getVideoMarks(threadKey, videoKey),
-  );
+export function beginVideoMarkupCapture(threadKey: ThreadKey): () => void {
+  const key = threadKey ?? null;
+  captures.set(key, (captures.get(key) ?? 0) + 1);
+  emit();
+  let finished = false;
+  return () => {
+    if (finished) return;
+    finished = true;
+    const remaining = (captures.get(key) ?? 0) - 1;
+    if (remaining > 0) captures.set(key, remaining);
+    else captures.delete(key);
+    emit();
+  };
+}
+
+export function getVideoMarkupSyncStatus(threadKey: ThreadKey): SyncStatus {
+  let pending = captures.has(threadKey ?? null);
+  for (const { marks } of getVideoMarkupBuckets(threadKey)) {
+    for (const mark of marks) {
+      if (mark.syncStatus === "error") return "error";
+      if (mark.syncStatus === "pending") pending = true;
+    }
+  }
+  return pending ? "pending" : "synced";
+}
+
+function useRestore(threadKey: ThreadKey) {
+  useEffect(() => {
+    if (threadKey) void ensureVideoMarkupLoaded(threadKey);
+  }, [threadKey]);
+}
+
+export function useVideoMarkupSyncStatus(threadKey: ThreadKey): SyncStatus {
+  useRestore(threadKey);
+  return useSyncExternalStore(subscribe, () => getVideoMarkupSyncStatus(threadKey));
+}
+
+export function useVideoMarkupBuckets(threadKey: ThreadKey): readonly VideoMarkupBucket[] {
+  useRestore(threadKey);
+  return useSyncExternalStore(subscribe, () => getVideoMarkupBuckets(threadKey));
+}
+
+export function useVideoMarks(threadKey: ThreadKey, videoKey: string): readonly VideoMarkupMark[] {
+  useRestore(threadKey);
+  return useSyncExternalStore(subscribe, () => getVideoMarks(threadKey, videoKey));
 }
 
 export function findMarkNearTime(
-  marks: ReadonlyArray<VideoMarkupMark>,
+  marks: readonly VideoMarkupMark[],
   time: number,
-  toleranceSec = MARK_TIME_MERGE_WINDOW_SEC,
 ): VideoMarkupMark | null {
-  let best: VideoMarkupMark | null = null;
-  let bestDist = Infinity;
-  for (const mark of marks) {
-    const dist = Math.abs(mark.time - time);
-    if (dist <= toleranceSec && dist < bestDist) {
-      best = mark;
-      bestDist = dist;
-    }
-  }
-  return best;
+  return (
+    marks.find((mark) => mark.endTime === undefined && sameVideoFrame(mark.time, time)) ??
+    marks.find((mark) => mark.endTime !== undefined && mark.time <= time && time <= mark.endTime) ??
+    null
+  );
 }
 
+function clampPct(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value * 100)));
+}
+
+function getStrokeBounds(stroke: FreehandStroke): {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+} | null {
+  if (stroke.points.length < 2) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of stroke.points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return {
+    x1: clampPct(minX),
+    y1: clampPct(minY),
+    x2: clampPct(maxX),
+    y2: clampPct(maxY),
+  };
+}
+
+/** Formats normalized box coordinates for AI precision (matches #1/#2 badges on multi-box frames). */
+export function formatStrokesCoords(strokes: ReadonlyArray<FreehandStroke>): string {
+  const boxes = strokes
+    .map((stroke) => getStrokeBounds(stroke))
+    .filter((b): b is NonNullable<typeof b> => b !== null);
+  if (boxes.length === 0) return "";
+  if (boxes.length === 1) {
+    const b = boxes[0]!;
+    return `(${vmText("区域", "box")} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`;
+  }
+  const parts = boxes.map((b, i) => `#${i + 1} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%`);
+  return `(${parts.join("; ")})`;
+}
+
+function prefix(mediaName: string, mark: Pick<VideoMarkupMark, "timecode">) {
+  return mediaName ? `[${mediaName} @ ${mark.timecode}]` : `[@ ${mark.timecode}]`;
+}
+
+function aggregateNotes(strokes: readonly FreehandStroke[]): string {
+  if (strokes.length === 1) return strokes[0]?.note ?? "";
+  if (!strokes.some((s) => s.note?.trim())) return "";
+  return strokes.map((stroke, i) => `#${i + 1} ${stroke.note?.trim() || "–"}`).join(" · ");
+}
+
+export function formatMarkPromptLine(
+  mediaName: string,
+  mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note" | "endTime">,
+): string {
+  const empty = mark.endTime === undefined ? vmText("已框选", "Marked") : vmText("片段", "Clip");
+  return `${prefix(mediaName, mark)} ${mark.note.trim() || empty}`;
+}
+
+// Keep coordinates out of the editable draft. Expand the actual edited line, once, at send.
+export function expandVideoMarkupPrompt(threadKey: string, prompt: string): string {
+  const details = new Map<string, string>();
+  for (const { mediaName, compact, marks } of getVideoMarkupBuckets(threadKey)) {
+    for (const mark of marks) {
+      const detail =
+        mark.endTime === undefined
+          ? formatStrokesCoords(mark.strokes)
+          : vmText("（起点、中间、终点三帧）", "(start, middle and end frames)");
+      details.set(prefix(compact ? "" : mediaName, mark), `${prefix(mediaName, mark)} ${detail}`);
+    }
+  }
+  if (!details.size) return prompt;
+  return prompt
+    .split("\n")
+    .map((line) => {
+      for (const [anchor, expanded] of details) {
+        if (line !== anchor && !line.startsWith(anchor + " ")) continue;
+        details.delete(anchor);
+        return line.startsWith(expanded) ? line : expanded + line.slice(anchor.length);
+      }
+      return line;
+    })
+    .join("\n");
+}
+
+function syncPrompt(
+  prompt: string,
+  mediaName: string,
+  before: VideoMarkupMark | undefined,
+  after: VideoMarkupMark | undefined,
+  preserveManualNote: boolean,
+): string {
+  const lines = prompt.split("\n");
+  if (before) {
+    const anchor = prefix(mediaName, before);
+    let index = lines.indexOf(before.lastPromptLine);
+    if (index === -1)
+      index = lines.findIndex((line) => line === anchor || line.startsWith(anchor + " "));
+    // The user may have removed this line or rewritten its anchor.
+    if (index < 0) return prompt;
+    const current = lines[index]!;
+    if (after) {
+      lines[index] =
+        preserveManualNote && current !== before.lastPromptLine
+          ? prefix(mediaName, after) + current.slice(anchor.length)
+          : after.lastPromptLine;
+    } else {
+      lines.splice(index, 1);
+      if (index === lines.length && lines[index - 1] === "") lines.pop();
+      else if (index === 0 && lines[0] === "") lines.shift();
+    }
+    return lines.join("\n");
+  }
+  if (!after) return prompt;
+  const trimmed = prompt.trimEnd();
+  if (!trimmed) return after.lastPromptLine;
+  const last = trimmed.slice(trimmed.lastIndexOf("\n") + 1);
+  const separator = last.startsWith(mediaName ? `[${mediaName} @ ` : "[@ ") ? "\n" : "\n\n";
+  return trimmed + separator + after.lastPromptLine;
+}
+
+function drawNumberBadge(
+  ctx: CanvasRenderingContext2D,
+  label: string,
+  anchorX: number,
+  anchorY: number,
+  width: number,
+  height: number,
+  scale: number,
+) {
+  const radius = Math.max(9.5, 11 * scale);
+  const cx = Math.max(radius + 3, Math.min(width - radius - 3, anchorX));
+  const cy = Math.max(radius + 3, Math.min(height - radius - 3, anchorY));
+
+  ctx.save();
+  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
+  ctx.shadowBlur = 4 * scale;
+  ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + Math.max(1.6, 1.8 * scale), 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#ff3b30";
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = `700 ${Math.round(radius * 1.15)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, cx, cy + 0.5);
+  ctx.restore();
+}
+
+/** Draws crisp coral-red boxes (default) or freehand strokes with dual-contrast halo and auto-numbering on >=2 strokes. */
 export function drawMarkupStrokes(
   ctx: CanvasRenderingContext2D,
   strokes: ReadonlyArray<FreehandStroke>,
@@ -290,13 +428,16 @@ export function drawMarkupStrokes(
   const scale = Math.max(0.9, Math.min(2.4, Math.min(width, height) / 480));
   const coreWidth = Math.max(3, 3.6 * scale);
   const haloWidth = coreWidth + Math.max(2.4, 3 * scale);
-  const badgeAnchors: BadgeAnchor[] = [];
+  const showNumbers = strokes.length >= 2;
+  const badgeAnchors: Array<{ readonly index: number; readonly x: number; readonly y: number }> =
+    [];
 
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
-  for (const stroke of strokes) {
+  for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
+    const stroke = strokes[sIdx]!;
     if (stroke.points.length < 2) continue;
     const pts = stroke.points.map((p) => ({ x: p.x * width, y: p.y * height }));
     if (stroke.kind !== "freehand") {
@@ -307,7 +448,6 @@ export function drawMarkupStrokes(
       const bw = Math.abs(end.x - start.x);
       const bh = Math.abs(end.y - start.y);
       if (bw < 2 && bh < 2) continue;
-      badgeAnchors.push({ label: String(badgeAnchors.length + 1), x, y });
       const radius = Math.min(8 * scale, bw / 4, bh / 4);
       const traceBox = () => {
         ctx.beginPath();
@@ -331,14 +471,10 @@ export function drawMarkupStrokes(
       ctx.lineWidth = coreWidth;
       traceBox();
       ctx.stroke();
+
+      if (showNumbers) badgeAnchors.push({ index: sIdx + 1, x, y });
       continue;
     }
-
-    badgeAnchors.push({
-      label: String(badgeAnchors.length + 1),
-      x: pts[0]!.x,
-      y: pts[0]!.y,
-    });
 
     const trace = () => {
       ctx.beginPath();
@@ -364,38 +500,14 @@ export function drawMarkupStrokes(
     ctx.lineWidth = coreWidth;
     trace();
     ctx.stroke();
+
+    if (showNumbers) badgeAnchors.push({ index: sIdx + 1, x: pts[0]!.x, y: pts[0]!.y });
   }
-
-  if (badgeAnchors.length >= 2) {
-    const r = Math.max(9.5, 10.5 * scale);
-    const pad = r + 2.5 * scale;
-    const fontSize = Math.round(11.5 * scale);
-    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    for (const anchor of badgeAnchors) {
-      const cx = Math.max(pad, Math.min(width - pad, anchor.x));
-      const cy = Math.max(pad, Math.min(height - pad, anchor.y));
-
-      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-      ctx.shadowBlur = 4 * scale;
-      ctx.fillStyle = "#ff3b30";
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = Math.max(1.8, 2 * scale);
-      ctx.stroke();
-
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(anchor.label, cx, cy + 0.5 * scale);
-    }
-  }
-
   ctx.restore();
+
+  for (const anchor of badgeAnchors) {
+    drawNumberBadge(ctx, String(anchor.index), anchor.x, anchor.y, width, height, scale);
+  }
 }
 
 export async function renderMarkedFramePng(
@@ -442,347 +554,497 @@ export async function renderMarkedFramePng(
     canvas.toBlob((b) => resolve(b), "image/png"),
   );
   if (!blob) return null;
-  const cleanBase = mediaName
-    .replace(/\.[^.]+$/, "")
-    .replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, "_");
-  const stamp = mark.timecode.replace(/[:]/g, "-");
-  const fileName = `${cleanBase}_at_${stamp}.png`;
+  const cleanBase = mediaName.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-\u4e00-\u9fa5]/g, "_");
+  const stamp = mark.timecode.replace(/[:\/]/g, "-");
+  const fileName = `${cleanBase.slice(0, 200)}_at_${stamp}.png`;
   return new File([blob], fileName, { type: "image/png" });
 }
 
-function syncPromptLineToDraft(threadKey: string | null, update: PromptLineSyncUpdate) {
-  if (!threadKey) return;
-  const target = parseScopedThreadKey(threadKey);
-  if (!target) return;
-  const store = useComposerDraftStore.getState();
-  const existing = store.draftsByThreadKey[threadKey]?.prompt ?? "";
-  const nextPrompt = withoutVideoChip(syncPromptLine(existing, update), threadKey, update.clearedVideoKey);
-  if (nextPrompt !== existing) {
-    store.setPrompt(target, nextPrompt);
+function writeDraft(fn: () => void) {
+  const previous = writingDraft;
+  writingDraft = true;
+  try {
+    fn();
+  } finally {
+    writingDraft = previous;
   }
+}
+
+function removeImages(threadKey: string, mark: VideoMarkupMark) {
+  const store = useComposerDraftStore.getState();
+  const target = draftTarget(threadKey);
+  for (const id of mark.imageIds) {
+    releaseAttachmentUpload(id);
+    if (store.getComposerDraft(target)?.images.some((image) => image.id === id)) {
+      store.removeImage(target, id);
+    }
+  }
+}
+
+function replaceMark(
+  bucket: VideoMarkupBucket,
+  id: string,
+  next: VideoMarkupMark | undefined,
+): VideoMarkupBucket {
+  const marks = bucket.marks.filter((mark) => mark.id !== id);
+  if (next) {
+    marks.push(next);
+    marks.sort((a, b) => a.time - b.time);
+  }
+  return { ...bucket, marks };
+}
+
+function setSyncStatus(key: string, markId: string, syncStatus: SyncStatus) {
+  const bucket = buckets.get(key);
+  const mark = bucket?.marks.find((candidate) => candidate.id === markId);
+  if (!bucket || !mark || mark.syncStatus === syncStatus) return;
+  publish(replaceMark(bucket, markId, { ...mark, syncStatus }));
+}
+
+function attachFiles(threadKey: string, mark: VideoMarkupMark, files: readonly File[]) {
+  const target = draftTarget(threadKey);
+  const store = useComposerDraftStore.getState();
+  const draft = store.getComposerDraft(target);
+  if (!draft) return false;
+  const present = new Set(draft.images.map((image) => image.id));
+  const extras = mark.imageIds.filter((id) => !present.has(id));
+  if (present.size + draft.files.length + extras.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+    return false;
+  }
+  // Add an entire range in a single store update. A rejected batch must not leave loose frames.
+  const incoming = files.flatMap((file, index) => {
+    const id = mark.imageIds[index]!;
+    if (present.has(id)) return [];
+    return [
+      {
+        type: "image" as const,
+        id,
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        previewUrl: URL.createObjectURL(file),
+        file,
+      },
+    ];
+  });
+  if (incoming.length) {
+    const accepted = store.addImages(target, incoming, { allowDuplicates: true });
+    if (accepted.length !== incoming.length) {
+      for (const id of accepted) {
+        releaseAttachmentUpload(id);
+        store.removeImage(target, id);
+      }
+      return false;
+    }
+  }
+  for (const [index, id] of mark.imageIds.entries()) {
+    if (!present.has(id)) continue;
+    releaseAttachmentUpload(id);
+    if (!store.replaceImageFile(target, id, files[index]!)) return false;
+  }
+  const current = store.getComposerDraft(target);
+  return mark.imageIds.every((id, i) =>
+    current?.images.some((image) => image.id === id && image.file === files[i]),
+  );
 }
 
 async function syncMarkImageToDraft(
   bucket: VideoMarkupBucket,
   mark: VideoMarkupMark,
-  onAttachFallback?: (readFile: () => Promise<File>) => Promise<void>,
+  fallback?: Fallback,
 ) {
-  const seq = (syncSeqByMarkId.get(mark.id) ?? 0) + 1;
-  syncSeqByMarkId.set(mark.id, seq);
-
-  const file = await renderMarkedFramePng(bucket.mediaName, mark);
-  if (!file) return;
-  if (syncSeqByMarkId.get(mark.id) !== seq) return;
-  const latestBucket = buckets.get(bucketId(bucket.threadKey, bucket.videoKey));
-  if (!latestBucket?.marks.some((m) => m.id === mark.id)) return;
-
-  if (!bucket.threadKey) {
-    if (onAttachFallback) await onAttachFallback(async () => file);
-    return;
-  }
-  const target = parseScopedThreadKey(bucket.threadKey);
-  if (!target) return;
-
-  const store = useComposerDraftStore.getState();
-  const draft = store.draftsByThreadKey[bucket.threadKey];
-  const existsInDraft = draft?.images.some((img) => img.id === mark.imageId) ?? false;
-  if (existsInDraft) {
-    releaseAttachmentUpload(mark.imageId);
-    store.replaceImageFile(target, mark.imageId, file);
-  } else {
-    store.addImage(target, {
-      type: "image",
-      id: mark.imageId,
-      name: file.name,
-      mimeType: "image/png",
-      sizeBytes: file.size,
-      previewUrl: URL.createObjectURL(file),
-      file,
-    });
-  }
-  syncedImageIds.add(mark.imageId);
-}
-
-function removeMarkImageFromDraft(threadKey: string | null, imageId: string) {
-  if (!threadKey) return;
-  const target = parseScopedThreadKey(threadKey);
-  if (!target) return;
-  releaseAttachmentUpload(imageId);
-  useComposerDraftStore.getState().removeImage(target, imageId);
-}
-
-/**
- * Bidirectional draft sync: reconciles synced marks against the external composer
- * draft's current image set. Any mark whose rendered PNG was already synced and
- * then deleted externally (or cleared on send) is removed along with its prompt line.
- */
-export function reconcileExternalImages(
-  threadKey: string | null | undefined,
-  videoKey: string,
-  presentImageIds: ReadonlySet<string>,
-): void {
-  const key = bucketId(threadKey, videoKey);
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.marks.length === 0) return;
-
-  const removed: VideoMarkupMark[] = [];
-  const remaining: VideoMarkupMark[] = [];
-  for (const mark of bucket.marks) {
-    if (syncedImageIds.has(mark.imageId) && !presentImageIds.has(mark.imageId)) {
-      removed.push(mark);
-      syncedImageIds.delete(mark.imageId);
-      syncSeqByMarkId.delete(mark.id);
-    } else {
-      remaining.push(mark);
-    }
-  }
-  if (removed.length === 0) return;
-
-  buckets.set(key, { ...bucket, marks: remaining });
-  for (const mark of removed) {
-    syncPromptLineToDraft(bucket.threadKey, {
-      clearedVideoKey: remaining.length === 0 ? bucket.videoKey : undefined,
-      prevLine: mark.lastPromptLine ?? null,
-      prevPrefix: `[${bucket.mediaName} @ ${mark.timecode}]`,
-      nextLine: null,
-      mediaName: bucket.mediaName,
-    });
-  }
-  emit();
-}
-
-export function clearVideo(threadKey: string | null | undefined, videoKey: string): void {
-  const key = bucketId(threadKey, videoKey);
-  const bucket = buckets.get(key);
-  if (!bucket) return;
-  for (const mark of bucket.marks) {
-    syncedImageIds.delete(mark.imageId);
-    syncSeqByMarkId.delete(mark.id);
-  }
-  buckets.delete(key);
-  emit();
-}
-
-// Keep T3 Code's composer draft and video marks bidirectionally synchronized.
-useComposerDraftStore.subscribe((state) => {
-  if (reconcilingExternal || buckets.size === 0) return;
-  reconcilingExternal = true;
+  const key = bucketId(bucket.threadKey, bucket.videoKey);
+  const token = Symbol();
+  renders.set(mark.id, token);
+  let success = false;
   try {
-    for (const bucket of [...buckets.values()]) {
-      if (!bucket.threadKey || bucket.marks.length === 0) continue;
-      const draft = state.draftsByThreadKey[bucket.threadKey];
-      const presentIds = new Set((draft?.images ?? []).map((img) => img.id));
-      reconcileExternalImages(bucket.threadKey, bucket.videoKey, presentIds);
+    const frames = mark.rangeFrames ?? [mark.baseFrame];
+    const files: File[] = [];
+    for (const [index, frame] of frames.entries()) {
+      const timecode = mark.rangeFrames
+        ? `${frame.timecode ?? mark.timecode} (${index + 1}/3)`
+        : mark.timecode;
+      const rendered = await renderMarkedFramePng(bucket.mediaName, {
+        timecode,
+        strokes: mark.strokes,
+        baseFrame: frame,
+      });
+      if (
+        !rendered ||
+        rendered.size > PROVIDER_SEND_TURN_MAX_IMAGE_BYTES ||
+        renders.get(mark.id) !== token
+      )
+        return;
+      files.push(rendered);
     }
+    if (bucket.threadKey) {
+      const threadKey = bucket.threadKey;
+      writeDraft(() => {
+        success = attachFiles(threadKey, mark, files);
+      });
+    } else if (fallback) {
+      for (const file of files) {
+        if (renders.get(mark.id) !== token) return;
+        await fallback(async () => file);
+      }
+      success = true;
+    }
+  } catch {
+    // Keep the mark editable and expose retry; never claim a partial attachment was synced.
   } finally {
-    reconcilingExternal = false;
+    if (renders.get(mark.id) === token) {
+      renders.delete(mark.id);
+      setSyncStatus(key, mark.id, success ? "synced" : "error");
+    }
   }
-});
-
-export function addVideoMarkupStroke(input: {
-  readonly threadKey: string | null | undefined;
-  readonly videoKey: string;
-  readonly mediaName: string;
-  readonly time: number;
-  readonly stroke: FreehandStroke;
-  readonly baseFrame: CapturedMediaFrame;
-  readonly onAttachFallback?: ((readFile: () => Promise<File>) => Promise<void>) | undefined;
-}): VideoMarkupMark {
-  const bucket = ensureBucket(input.threadKey, input.videoKey, input.mediaName);
-  const existing = findMarkNearTime(bucket.marks, input.time);
-  const now = Date.now();
-  let updatedMark: VideoMarkupMark;
-  let nextMarks: ReadonlyArray<VideoMarkupMark>;
-  let prevLine: string | null = null;
-  let prevPrefix: string | null = null;
-
-  if (existing) {
-    prevLine = existing.lastPromptLine ?? null;
-    prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
-    const candidate: VideoMarkupMark = {
-      ...existing,
-      strokes: [...existing.strokes, input.stroke],
-      updatedAt: now,
-    };
-    updatedMark = {
-      ...candidate,
-      lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
-    };
-    nextMarks = bucket.marks.map((m) => (m.id === existing.id ? updatedMark : m));
-  } else {
-    const id = `vmark-${now}-${Math.random().toString(36).slice(2, 6)}`;
-    const candidate: VideoMarkupMark = {
-      id,
-      imageId: `t3-vmark-${id}`,
-      time: input.time,
-      timecode: formatTimecode(input.time),
-      strokes: [input.stroke],
-      note: "",
-      baseFrame: input.baseFrame,
-      updatedAt: now,
-    };
-    updatedMark = {
-      ...candidate,
-      lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
-    };
-    nextMarks = [...bucket.marks, updatedMark].sort((a, b) => a.time - b.time);
-  }
-
-  const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
-  buckets.set(bucketId(input.threadKey, input.videoKey), nextBucket);
-  syncPromptLineToDraft(nextBucket.threadKey, {
-    prevLine,
-    prevPrefix,
-    nextLine: updatedMark.lastPromptLine ?? null,
-    mediaName: nextBucket.mediaName,
-  });
-  emit();
-  void syncMarkImageToDraft(nextBucket, updatedMark, input.onAttachFallback);
-  return updatedMark;
 }
 
-export function setVideoMarkupNote(input: {
-  readonly threadKey: string | null | undefined;
-  readonly videoKey: string;
-  readonly markId: string;
-  readonly note: string;
-}): void {
+export function retryVideoMarkupSync(input: MarkRef & { onAttachFallback?: Fallback | undefined }) {
   const key = bucketId(input.threadKey, input.videoKey);
   const bucket = buckets.get(key);
-  if (!bucket) return;
-  const existing = bucket.marks.find((m) => m.id === input.markId);
-  if (!existing) return;
-  const prevLine = existing.lastPromptLine ?? null;
-  const prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
-  const candidate: VideoMarkupMark = { ...existing, note: input.note, updatedAt: Date.now() };
-  const updatedMark: VideoMarkupMark = {
-    ...candidate,
-    lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
-  };
-  const nextMarks = bucket.marks.map((m) => (m.id === input.markId ? updatedMark : m));
-  const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
-  buckets.set(key, nextBucket);
-  syncPromptLineToDraft(nextBucket.threadKey, {
-    prevLine,
-    prevPrefix,
-    nextLine: updatedMark.lastPromptLine ?? null,
-    mediaName: nextBucket.mediaName,
-  });
-  emit();
+  const mark = bucket?.marks.find((item) => item.id === input.markId);
+  if (!bucket || !mark || mark.syncStatus !== "error") return;
+  setSyncStatus(key, mark.id, "pending");
+  void syncMarkImageToDraft(bucket, mark, input.onAttachFallback);
 }
 
-export function nudgeVideoMarkupFrame(input: {
-  readonly threadKey: string | null | undefined;
-  readonly videoKey: string;
-  readonly markId: string;
-  readonly time: number;
-  readonly baseFrame: CapturedMediaFrame;
-}): void {
-  const key = bucketId(input.threadKey, input.videoKey);
-  const bucket = buckets.get(key);
-  if (!bucket) return;
-  const existing = bucket.marks.find((m) => m.id === input.markId);
-  if (!existing) return;
-  const prevLine = existing.lastPromptLine ?? null;
-  const prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
-  const candidate: VideoMarkupMark = {
-    ...existing,
-    time: input.time,
-    timecode: formatTimecode(input.time),
-    baseFrame: input.baseFrame,
+function ensureDraftSubscription() {
+  if (draftUnsubscribe) return;
+  draftUnsubscribe = useComposerDraftStore.subscribe((state, previous) => {
+    const sendingChanged = state.sendingDraftsByThreadKey !== previous.sendingDraftsByThreadKey;
+    if (writingDraft || (!sendingChanged && state.draftsByThreadKey === previous.draftsByThreadKey))
+      return;
+    // T3 temporarily removes a sending draft. A failed upload puts those same attachment
+    // IDs back before it releases the draft, so defer deleting editable geometry until then.
+    if (sendingChanged) {
+      for (const [key, held] of sending) {
+        if (state.sendingDraftsByThreadKey[held.draftKey]) continue;
+        sending.delete(key);
+        const { bucket } = held;
+        if (!bucket.threadKey || buckets.get(key)?.marks.length) continue;
+        const ids = new Set(readDraft(bucket.threadKey)?.images.map((image) => image.id));
+        const marks = bucket.marks.filter((mark) => mark.imageIds.every((id) => ids.has(id)));
+        publish({ ...bucket, marks });
+      }
+    }
+    for (const [key, bucket] of buckets) {
+      if (!bucket.threadKey) continue;
+      const target = draftTarget(bucket.threadKey);
+      const draftKey = resolveComposerDraftKey(state, target) ?? "";
+      const priorKey = resolveComposerDraftKey(previous, target) ?? "";
+      const draft = state.draftsByThreadKey[draftKey];
+      const prior = previous.draftsByThreadKey[priorKey];
+      if (draft === prior) continue;
+      const cleared = !draft || (!draft.images.length && !draft.prompt.trim());
+      if (cleared) {
+        history.delete(key);
+        if (!bucket.marks.length) continue;
+        for (const mark of bucket.marks) renders.delete(mark.id);
+        const held = state.sendingDraftsByThreadKey[priorKey];
+        if (held) sending.set(key, { draftKey: priorKey, bucket });
+        publish({ ...bucket, marks: EMPTY_MARKS }, !held);
+        continue;
+      }
+      const ids = new Set(draft.images.map((image) => image.id));
+      for (const mark of bucket.marks) {
+        if (!mark.imageIds.some((id) => !ids.has(id))) continue;
+        if (
+          mark.syncStatus !== "synced" &&
+          !mark.imageIds.some(
+            (id) => !ids.has(id) && prior?.images.some((image) => image.id === id),
+          )
+        )
+          continue;
+        const stack = history.get(key);
+        if (stack) {
+          const keep = (change: Change) => (change.after ?? change.before)?.id !== mark.id;
+          stack.undo = stack.undo.filter(keep);
+          stack.redo = stack.redo.filter(keep);
+        }
+        // Deleting any member removes all of that range's PNGs, never another mark's.
+        commitChange(buckets.get(key)!, mark, undefined, "history");
+      }
+    }
+  });
+}
+
+export function ensureVideoMarkupLoaded(threadKey: string): Promise<void> {
+  ensureDraftSubscription();
+  const cached = loads.get(threadKey);
+  if (cached) return cached;
+  const finish = beginVideoMarkupCapture(threadKey);
+  const task = loadVideoMarkupBuckets(threadKey)
+    .then((restored) => {
+      if (loads.get(threadKey) !== task) return;
+      const draft = readDraft(threadKey);
+      if (!draft) return;
+      const ids = new Set(draft.images.map((image) => image.id));
+      for (const saved of restored) {
+        const key = bucketId(threadKey, saved.videoKey);
+        if (saved.threadKey !== threadKey || buckets.has(key)) continue;
+        const marks = saved.marks.map((mark) =>
+          mark.syncStatus === "synced" && !mark.imageIds.every((id) => ids.has(id))
+            ? { ...mark, syncStatus: "pending" as const }
+            : mark,
+        );
+        const bucket = { ...saved, marks };
+        publish(bucket, false);
+        for (const mark of marks) {
+          if (mark.syncStatus === "pending") void syncMarkImageToDraft(bucket, mark);
+        }
+      }
+    })
+    .finally(finish);
+  loads.set(threadKey, task);
+  return task;
+}
+
+function undoStack(key: string) {
+  const stack = history.get(key) ?? { undo: [], redo: [] };
+  history.set(key, stack);
+  return stack;
+}
+
+// The only path that changes geometry, its compact line and its generated PNGs.
+function commitChange(
+  bucket: VideoMarkupBucket,
+  before: VideoMarkupMark | undefined,
+  replacement: VideoMarkupMark | undefined,
+  mode: "record" | "history" | "note",
+  fallback?: Fallback,
+): VideoMarkupMark | undefined {
+  const { threadKey, videoKey } = bucket;
+  const mediaName = bucket.compact ? "" : bucket.mediaName;
+  const id = (replacement ?? before)!.id;
+  const key = bucketId(threadKey, videoKey);
+  const after: VideoMarkupMark | undefined = replacement && {
+    ...replacement,
+    lastPromptLine: formatMarkPromptLine(mediaName, replacement),
     updatedAt: Date.now(),
+    syncStatus: mode === "note" ? replacement.syncStatus : "pending",
   };
-  const updatedMark: VideoMarkupMark = {
-    ...candidate,
-    lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
-  };
-  const nextMarks = bucket.marks
-    .map((m) => (m.id === input.markId ? updatedMark : m))
-    .sort((a, b) => a.time - b.time);
-  const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
-  buckets.set(key, nextBucket);
-  syncPromptLineToDraft(nextBucket.threadKey, {
-    prevLine,
-    prevPrefix,
-    nextLine: updatedMark.lastPromptLine ?? null,
-    mediaName: nextBucket.mediaName,
-  });
-  emit();
-  void syncMarkImageToDraft(nextBucket, updatedMark);
-}
-
-export function removeVideoMarkupMark(input: {
-  readonly threadKey: string | null | undefined;
-  readonly videoKey: string;
-  readonly markId: string;
-}): void {
-  const key = bucketId(input.threadKey, input.videoKey);
-  const bucket = buckets.get(key);
-  if (!bucket) return;
-  const target = bucket.marks.find((m) => m.id === input.markId);
-  if (!target) return;
-  const nextMarks = bucket.marks.filter((m) => m.id !== input.markId);
-  const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
-  buckets.set(key, nextBucket);
-  syncedImageIds.delete(target.imageId);
-  syncSeqByMarkId.delete(target.id);
-  removeMarkImageFromDraft(nextBucket.threadKey, target.imageId);
-  syncPromptLineToDraft(nextBucket.threadKey, {
-    clearedVideoKey: nextMarks.length === 0 ? bucket.videoKey : undefined,
-    prevLine: target.lastPromptLine ?? null,
-    prevPrefix: `[${bucket.mediaName} @ ${target.timecode}]`,
-    nextLine: null,
-    mediaName: nextBucket.mediaName,
-  });
-  emit();
-}
-
-export function undoVideoMarkupStroke(input: {
-  readonly threadKey: string | null | undefined;
-  readonly videoKey: string;
-  readonly preferredMarkId?: string | null | undefined;
-}): { readonly undoneTimecode: string; readonly removedMark: boolean } | null {
-  const key = bucketId(input.threadKey, input.videoKey);
-  const bucket = buckets.get(key);
-  if (!bucket || bucket.marks.length === 0) return null;
-
-  const target =
-    (input.preferredMarkId
-      ? bucket.marks.find((m) => m.id === input.preferredMarkId)
-      : undefined) ??
-    [...bucket.marks].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-  if (!target) return null;
-
-  if (target.strokes.length <= 1) {
-    removeVideoMarkupMark({
-      threadKey: input.threadKey,
-      videoKey: input.videoKey,
-      markId: target.id,
+  const next = replaceMark(bucket, id, after);
+  if (mode === "record") {
+    const stack = undoStack(key);
+    stack.undo.push({ before, after });
+    if (stack.undo.length > 32) stack.undo.shift();
+    stack.redo.length = 0;
+  }
+  if (!after) renders.delete(id);
+  if (threadKey) {
+    writeDraft(() => {
+      if (!after && before) removeImages(threadKey, before);
+      const existing = readDraft(threadKey)?.prompt ?? "";
+      const changed = syncPrompt(existing, mediaName, before, after, mode !== "note");
+      const prompt = next.marks.length ? changed : withoutVideoChip(changed, threadKey, videoKey);
+      if (prompt !== existing)
+        useComposerDraftStore.getState().setPrompt(draftTarget(threadKey), prompt);
     });
-    return { undoneTimecode: target.timecode, removedMark: true };
   }
+  publish(next);
+  if (after && mode !== "note") void syncMarkImageToDraft(next, after, fallback);
+  return after;
+}
 
-  const prevLine = target.lastPromptLine ?? null;
-  const prevPrefix = `[${bucket.mediaName} @ ${target.timecode}]`;
-  const candidate: VideoMarkupMark = {
-    ...target,
-    strokes: target.strokes.slice(0, -1),
+// 120fps (and faster) frames can share a centisecond. Keep millisecond precision
+// when necessary so the draft anchor and the screenshot label agree.
+function frameTimecode(seconds: number): string {
+  const ms = Math.round(seconds * 1000);
+  if (ms % 10 === 0) return formatTimecode(ms / 1000);
+  const whole = formatTimecode(Math.floor(ms / 1000)).split(".")[0];
+  return `${whole}.${String(ms % 1000).padStart(3, "0")}s`;
+}
+
+function newMark(
+  time: number,
+  baseFrame: CapturedMediaFrame,
+  frames?: readonly CapturedMediaFrame[],
+): VideoMarkupMark {
+  const id = `vmark-${crypto.randomUUID()}`;
+  const imageId = `video-markup-${id}`;
+  return {
+    id,
+    imageId,
+    imageIds: frames ? frames.map((_, i) => (i === 0 ? imageId : `${imageId}-${i}`)) : [imageId],
+    time,
+    timecode: frameTimecode(time),
+    strokes: [],
+    note: "",
+    baseFrame,
     updatedAt: Date.now(),
+    lastPromptLine: "",
+    syncStatus: "pending",
   };
-  const updatedMark: VideoMarkupMark = {
-    ...candidate,
-    lastPromptLine: formatMarkPromptLine(bucket.mediaName, candidate),
+}
+
+function withStrokes(mark: VideoMarkupMark, strokes: readonly FreehandStroke[]): VideoMarkupMark {
+  return { ...mark, strokes, note: aggregateNotes(strokes) };
+}
+
+export function addVideoMarkupStroke(
+  input: NewMark & { readonly stroke: FreehandStroke; readonly baseFrame: CapturedMediaFrame },
+): VideoMarkupMark {
+  const bucket = ensureBucket(input);
+  const before = bucket.marks.find(
+    (mark) => mark.endTime === undefined && sameVideoFrame(mark.time, input.time),
+  );
+  const mark = before ?? newMark(input.time, input.baseFrame);
+  const after = withStrokes(mark, [...mark.strokes, input.stroke]);
+  return commitChange(bucket, before, after, "record", input.onAttachFallback)!;
+}
+
+export function addVideoMarkupRange(
+  input: NewMark & { readonly endTime: number; readonly frames: readonly CapturedMediaFrame[] },
+): VideoMarkupMark {
+  if (input.frames.length !== 3 || !(input.time < input.endTime)) {
+    throw new RangeError("A video range requires three frames and increasing times");
+  }
+  const bucket = ensureBucket(input);
+  const before = bucket.marks.find(
+    (mark) =>
+      mark.endTime !== undefined &&
+      sameVideoFrame(mark.time, input.time) &&
+      sameVideoFrame(mark.endTime, input.endTime),
+  );
+  const after = {
+    ...(before ?? newMark(input.time, input.frames[0]!, input.frames)),
+    endTime: input.endTime,
+    timecode: `${frameTimecode(input.time)}–${frameTimecode(input.endTime)}`,
+    rangeFrames: input.frames,
   };
-  const nextMarks = bucket.marks.map((m) => (m.id === target.id ? updatedMark : m));
-  const nextBucket: VideoMarkupBucket = { ...bucket, marks: nextMarks };
-  buckets.set(key, nextBucket);
-  syncPromptLineToDraft(nextBucket.threadKey, {
-    prevLine,
-    prevPrefix,
-    nextLine: updatedMark.lastPromptLine ?? null,
-    mediaName: nextBucket.mediaName,
-  });
+  return commitChange(bucket, before, after, "record", input.onAttachFallback)!;
+}
+
+function editMark(
+  input: MarkRef,
+  edit: (mark: VideoMarkupMark) => VideoMarkupMark | undefined,
+  mode: "record" | "note" = "record",
+) {
+  const bucket = buckets.get(bucketId(input.threadKey, input.videoKey));
+  const before = bucket?.marks.find((mark) => mark.id === input.markId);
+  if (!bucket || !before) return;
+  const after = edit(before);
+  if (after !== before) commitChange(bucket, before, after, mode);
+}
+
+export function setVideoMarkupNote(
+  input: MarkRef & { note: string; strokeId?: string | undefined },
+) {
+  editMark(
+    input,
+    (mark) => {
+      if (mark.endTime !== undefined) return { ...mark, note: input.note };
+      const id = input.strokeId ?? mark.strokes.at(-1)?.id;
+      return withStrokes(
+        mark,
+        mark.strokes.map((stroke) => (stroke.id === id ? { ...stroke, note: input.note } : stroke)),
+      );
+    },
+    "note",
+  );
+}
+
+export function updateVideoMarkupStroke(input: MarkRef & { stroke: FreehandStroke }) {
+  editMark(input, (mark) =>
+    withStrokes(
+      mark,
+      mark.strokes.map((stroke) =>
+        stroke.id === input.stroke.id ? { ...input.stroke, note: stroke.note } : stroke,
+      ),
+    ),
+  );
+}
+
+export function nudgeVideoMarkupFrame(
+  input: MarkRef & { time: number; baseFrame: CapturedMediaFrame },
+) {
+  const marks = getVideoMarks(input.threadKey, input.videoKey);
+  if (
+    marks.some(
+      (mark) =>
+        mark.id !== input.markId &&
+        mark.endTime === undefined &&
+        sameVideoFrame(mark.time, input.time),
+    )
+  )
+    return;
+  editMark(input, (mark) =>
+    mark.endTime !== undefined
+      ? mark
+      : {
+          ...mark,
+          time: input.time,
+          timecode: frameTimecode(input.time),
+          baseFrame: input.baseFrame,
+        },
+  );
+}
+
+export function removeVideoMarkupMark(input: MarkRef) {
+  editMark(input, () => undefined);
+}
+
+function restoreChange(
+  input: VideoRef & { preferredMarkId?: string | null | undefined },
+  redo: boolean,
+) {
+  const key = bucketId(input.threadKey, input.videoKey);
+  const bucket = buckets.get(key);
+  if (!bucket) return null;
+  const stack = undoStack(key);
+  const source = redo ? stack.redo : stack.undo;
+  const destination = redo ? stack.undo : stack.redo;
+  const index = input.preferredMarkId
+    ? source.findLastIndex((entry) => (entry.after ?? entry.before)?.id === input.preferredMarkId)
+    : source.length - 1;
+  const entry = index >= 0 ? source.splice(index, 1)[0] : undefined;
+  const restore = redo ? entry?.after : entry?.before;
+  const id = (entry?.after ?? entry?.before)?.id ?? input.preferredMarkId;
+  const current = id
+    ? bucket.marks.find((mark) => mark.id === id)
+    : bucket.marks.reduce<VideoMarkupMark | undefined>(
+        (last, mark) => (!last || mark.updatedAt > last.updatedAt ? mark : last),
+        undefined,
+      );
+  let next = restore;
+  if (!entry) {
+    // After a refresh there is geometry but no undo history. Undo one stroke as usual.
+    if (redo || !current) return null;
+    next =
+      current.strokes.length > 1 ? withStrokes(current, current.strokes.slice(0, -1)) : undefined;
+  } else if (next && current && next.endTime === undefined) {
+    // Text edits belong to the text field's own undo stack. Keep edits on surviving boxes.
+    next = withStrokes(
+      next,
+      next.strokes.map((stroke) => {
+        const latest = current.strokes.find((item) => item.id === stroke.id);
+        return latest ? { ...stroke, note: latest.note } : stroke;
+      }),
+    );
+  }
+  if (!current && !next) return null;
+  destination.push(redo ? { before: current, after: next } : { before: next, after: current });
+  commitChange(bucket, current, next, "history");
+  return { undoneTimecode: (current ?? next)!.timecode, removedMark: !next };
+}
+
+export function undoVideoMarkupStroke(
+  input: VideoRef & { preferredMarkId?: string | null | undefined },
+) {
+  return restoreChange(input, false);
+}
+
+export function redoVideoMarkupStroke(input: VideoRef) {
+  return restoreChange(input, true);
+}
+
+export function resetVideoMarkupStoreForTests(): void {
+  buckets.clear();
+  snapshots.clear();
+  history.clear();
+  sending.clear();
+  loads.clear();
+  captures.clear();
+  renders.clear();
   emit();
-  void syncMarkImageToDraft(nextBucket, updatedMark);
-  return { undoneTimecode: target.timecode, removedMark: false };
 }
