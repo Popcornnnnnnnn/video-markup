@@ -48,27 +48,17 @@ export function computeStrokePercentBounds(stroke: FreehandStroke): StrokePercen
   };
 }
 
-/**
- * Formats normalized stroke bounding boxes into concise percentage coordinates
- * for AI models, automatically matching numbered PNG badges when >= 2 strokes exist.
- */
 export function formatStrokesCoords(
   strokes: ReadonlyArray<FreehandStroke>,
   locale: "zh" | "en" = "en",
 ): string {
-  const boundsList: StrokePercentBounds[] = [];
+  const parts: string[] = [];
+  const label = locale === "zh" ? "区域" : "box";
   for (const stroke of strokes) {
     const b = computeStrokePercentBounds(stroke);
-    if (b) boundsList.push(b);
+    if (b) parts.push(`(${label} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`);
   }
-  if (boundsList.length === 0) return "";
-  if (boundsList.length === 1) {
-    const b = boundsList[0]!;
-    const label = locale === "zh" ? "区域" : "box";
-    return `(${label} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`;
-  }
-  const parts = boundsList.map((b, idx) => `#${idx + 1} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%`);
-  return `(${parts.join("; ")})`;
+  return parts.join(" ");
 }
 
 /**

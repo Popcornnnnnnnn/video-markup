@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-Drag a box on a video while watching it in T3 Code. The player pauses and adds a timestamped line and an annotated PNG to your current draft. Add a note in the player or resume watching. You decide when to send.
+Drag a box on a video while watching it in T3 Code. The player pauses and adds a timestamped line and an annotated PNG to your current draft. Type immediately next to the selection. Press Enter to resume playback. You decide when to send.
 
 This is a community **Custom Frontend** integration for T3 Code Desktop. It changes only the web client. It requires a source checkout and a build. The patch targets [T3 Code v0.1.18-nightly.20261225.6774](https://github.com/pingdotgg/t3code/tree/v0.1.18-nightly.20261225.6774) (`b601fc0`). Other revisions may need adjustments.
 
@@ -31,18 +31,20 @@ Review the resulting code before loading it. In T3 Code Desktop, choose **View �
 | Action | How |
 | --- | --- |
 | Pause or play | Click the picture or press Space. |
+| Comment on a whole frame | Pause and click **Frame**. Type without drawing a box. |
 | Mark a region | Drag on the picture. Drag an existing box to move it or a handle to resize it. Shift-drag to draw freehand. |
-| Comment on multiple regions | Click a region or cycle through the numbers. Edit its note below the player. Enter resumes playback. |
-| Mark a clip | Shift-drag on the markup timeline. One clip uses three image slots for the start, middle and end. |
+| Comment on multiple regions | Click the region you want to edit. When space is tight, the note moves below the picture. A frame and its regions share one screenshot. |
+| Mark a clip | Click **Select clip** and drag on the timeline, or Shift-drag. One clip uses three image slots for the start, middle and end. |
 | Review a moment | Click a timestamp in the composer or a marker on the timeline. |
 | Step through frames | Pause and press ← or →. Hold Shift for 0.25-second steps. Hold Alt/Option to move the selected frame mark with the playhead. |
-| Undo or redo | With the player active, use Ctrl/⌘ Z or Ctrl/⌘ Shift Z, or mouse Back/Forward if the device delivers these buttons. Text fields retain their own undo. |
+| Undo or redo | With the player active, use Ctrl/⌘ Z or Ctrl/⌘ Shift Z, or mouse Back/Forward if the device delivers these buttons. Undo removes a fresh mark until you start typing. Once you edit the note, undo restores text. |
 | Annotate in fullscreen | Use the player's fullscreen button or F. Esc exits fullscreen. |
 
 Try marking two regions on one frame, then undo twice. The first undo leaves the other region. The second removes the corresponding line, image and timestamp together. Your original video and unrelated draft text stay in place.
 
 ## Drafts and sending
 
+- Click **Preview** to inspect the outgoing notes and their screenshots, jump back to the video or remove a mark. Preview is optional. Send with the regular composer button.
 - Marks are grouped by video. The draft keeps short lines. When sending, the plugin adds percentage coordinates to matching lines, or identifies the three clip frames. Keep each `[@ time]` or `[filename @ time]` prefix intact for this to work.
 - Wait for the PNGs to finish before sending. If an attachment fails, use **Retry** or remove that mark. The usual T3 Code attachment limits apply.
 - The plugin stores editable marks and captured frames locally in IndexedDB, scoped to the draft and video. Keep the original video available to jump back. Undo history stays in memory. If local storage fails, a warning indicates the marks may no longer be editable after a reload.

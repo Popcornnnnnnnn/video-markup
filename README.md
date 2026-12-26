@@ -2,7 +2,7 @@
 
 # video-markup
 
-**A video review enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Drag a box while watching, press Enter to add a note, then Enter again to resume. Screenshots and comments go into the current chat draft. You decide when to send.
+**A video review enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Pause to comment on a frame, drag a box and type next to it, or select a clip. Press Enter to keep watching. Screenshots and comments go into the current chat draft. You decide when to send.
 
 [Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Install in T3 Code](integrations/t3-code/README.md)
 
@@ -13,15 +13,16 @@
 | Gesture | Result |
 | --- | --- |
 | Click or Space | Play or pause. Press F for fullscreen. |
-| Drag on the picture | Freeze the frame and draw a box. Hold Shift to draw freehand. |
+| Pause → Frame | Comment on the entire picture without drawing. |
+| Drag on the picture | Type next to the selection as soon as you release. Hold Shift to draw freehand. |
 | Drag a box or a handle | Move or resize it. Select different regions on the same frame to edit their notes. |
 | ← / → while paused | Inspect adjacent frames. Hold Shift for 0.25-second steps or Option / Alt to move the selected frame mark. |
-| Shift-drag on the markup timeline | Select a clip and attach the start, middle and end frames. |
+| Select clip → drag on the timeline, or Shift-drag | Select a clip and attach the start, middle and end frames. |
 | Hover a marker or click a draft timestamp | Preview a mark or jump back to the original frame. |
-| ⌘ / Ctrl + Z or mouse Back | Undo a change. Undoing the final stroke removes the screenshot and comment together and keeps the video. |
-| ⌘ / Ctrl + Shift + Z or mouse Forward | Redo. Text fields keep their own undo shortcuts. |
+| ⌘ / Ctrl + Z or mouse Back | Undo a mark. Removing the last note or region on a frame also removes its screenshot. Your video stays attached. |
+| ⌘ / Ctrl + Shift + Z or mouse Forward | Redo. Undo removes a fresh mark until you start typing. Once you edit the note, undo restores text. |
 
-Drafts show timestamps and notes. Sending adds the filename, region numbers and coordinates. Retry or remove a failed capture. Editable marks are saved in local IndexedDB. Keep the source video available. Frame stepping uses the video index when supported and estimates cadence otherwise.
+Drafts show timestamps and notes. Expand the optional preview to check the outgoing notes, coordinates and screenshots. A frame note and its regions share one image. Send with the regular T3 Code button. Retry or remove a failed capture. Editable marks are saved in local IndexedDB. Keep the source video available. Frame stepping uses the video index when supported and estimates cadence otherwise.
 
 ## Install in T3 Code
 

@@ -24,6 +24,8 @@ export interface VideoMarkupMark {
   readonly timecode: string;
   readonly strokes: ReadonlyArray<FreehandStroke>;
   readonly note: string;
+  /** Number of regions already present when a whole-frame note was added. */
+  readonly frameNoteIndex?: number | undefined;
   readonly baseFrame: CapturedVideoFrame;
   readonly updatedAt: number;
   readonly range?: {

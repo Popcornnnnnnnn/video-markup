@@ -47,26 +47,34 @@ export function findMarkNearTime(
 }
 
 export function formatMarkNote(mark: Pick<VideoMarkupMark, "note" | "strokes">): string {
-  const notes = mark.strokes.map((stroke, i) => {
-    const note = stroke.note?.trim();
-    if (!note) return "";
-    return mark.strokes.length > 1 ? `#${i + 1} ${note}` : note;
-  });
+  const notes = mark.strokes.map(stroke => stroke.note?.trim());
   return [mark.note.trim(), ...notes].filter(Boolean).join(" · ");
 }
 
 export function formatMarkPromptLine(
   mediaName: string,
-  mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note">,
+  mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note" | "range" | "frameNoteIndex">,
   emptyLabel = "(selected area)",
   locale?: "zh" | "en",
 ): string {
   const resolvedLocale = inferLocale(emptyLabel, locale);
-  const coords = formatStrokesCoords(mark.strokes, resolvedLocale);
-  const noteText = formatMarkNote(mark) || (mark.strokes.length ? emptyLabel : resolvedLocale === "zh" ? "起点、中间、终点" : "Start, middle, end");
-  return coords
-    ? `[${mediaName} @ ${mark.timecode}] ${coords} ${noteText}`
-    : `[${mediaName} @ ${mark.timecode}] ${noteText}`;
+  const anchor = `[${mediaName} @ ${mark.timecode}]`;
+  const frame = resolvedLocale === "zh" ? "整帧" : "Whole frame";
+  const note = mark.note.trim();
+  if (!mark.strokes.length) {
+    if (!mark.range) return `${anchor} ${note || frame}`;
+    const range = resolvedLocale === "zh" ? "起点、中间、终点" : "Start, middle, end";
+    return `${anchor} ${note ? `(${range}) ${note}` : range}`;
+  }
+  if (mark.frameNoteIndex === undefined && !mark.strokes.some(s => s.note?.trim())) {
+    return `${anchor} ${formatStrokesCoords(mark.strokes, resolvedLocale)} ${note || emptyLabel}`;
+  }
+  const parts = mark.strokes.map(stroke =>
+    `${formatStrokesCoords([stroke], resolvedLocale)} ${stroke.note?.trim() || emptyLabel}`,
+  );
+  if (note) parts.unshift(`(${frame}) ${note}`);
+  else if (mark.frameNoteIndex !== undefined) parts.unshift(frame);
+  return `${anchor} ${parts.join(" · ")}`;
 }
 
 export function formatMarksPromptBlock(
@@ -88,6 +96,35 @@ function extractTimecodeFromLine(line: string, mediaPrefix: string): string | nu
   const closeIdx = trimmed.indexOf("]", mediaPrefix.length);
   if (closeIdx === -1) return null;
   return trimmed.slice(mediaPrefix.length, closeIdx);
+}
+
+// Comments can contain literal separators. Split only at generated region labels.
+function promptParts(body: string) {
+  let region = 0;
+  return body.split(/ · (?=\((?:box|区域) \d+%,)/).map(part => {
+    const label = part.match(/^(?:\((?:box|区域) \d+%,\d+%→\d+%,\d+%\) )+/)?.[0];
+    const prefix = label ?? part.match(/^\((?:Whole frame|整帧)\) /)?.[0] ?? "";
+    return { key: label ? ++region : 0, prefix, text: part.slice(prefix.length) };
+  });
+}
+
+// Only replace comments edited in the player. Carry native composer wording
+// across added regions, changed coordinates, and the inverse changes on undo.
+function mergePromptLine(current: string, update: PromptLineSyncUpdate): string {
+  const { prevLine, prevPrefix, nextLine, mediaName } = update;
+  if (!nextLine || !prevLine || !prevPrefix || current.trim() === prevLine) return nextLine ?? "";
+  const timecode = extractTimecodeFromLine(nextLine, `[${mediaName} @ `);
+  if (!timecode) return nextLine;
+  const prefix = `[${mediaName} @ ${timecode}]`;
+  const before = promptParts(prevLine.slice(prevPrefix.length).trim());
+  const edited = promptParts(current.trim().slice(prevPrefix.length).trim());
+  const after = promptParts(nextLine.slice(prefix.length).trim());
+  const body = after.map(part => {
+    const original = before.find(p => p.key === part.key);
+    const manual = edited.find(p => p.key === part.key);
+    return part.prefix + (manual && original?.text === part.text ? manual.text : part.text);
+  });
+  return prefix + " " + body.join(" · ");
 }
 
 /**
@@ -112,14 +149,15 @@ export function syncPromptLine(
 
   if (matchIdx !== -1) {
     if (update.nextLine) {
-      lines[matchIdx] = update.nextLine;
+      lines[matchIdx] = mergePromptLine(lines[matchIdx]!, update);
       return lines.join("\n");
     }
     lines.splice(matchIdx, 1);
     return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
 
-  if (!update.nextLine) {
+  // A missing anchor may be a deliberate deletion in the composer.
+  if (!update.nextLine || update.prevPrefix) {
     return existingPrompt;
   }
 
@@ -158,6 +196,34 @@ export function replacePromptBlock(
   prevBlock: string,
   nextBlock: string,
 ): string {
+  // Legacy adapters supply a block even when only one anchored line changed.
+  // Match the anchors, since the previously generated block may no longer exist.
+  const mediaName = prevBlock.match(/^\[(.+?) @ \d+:\d+/)?.[1];
+  if (mediaName) {
+    const anchored = (block: string) => new Map(block.split("\n").filter(Boolean).map(line => {
+      const time = extractTimecodeFromLine(line, `[${mediaName} @ `);
+      return [`[${mediaName} @ ${time}]`, line];
+    }));
+    const oldLines = anchored(prevBlock);
+    const newLines = anchored(nextBlock);
+    const removed = [...oldLines.keys()].filter(key => !newLines.has(key));
+    const added = [...newLines.keys()].filter(key => !oldLines.has(key));
+    if (removed.length === 1 && added.length === 1) {
+      // Moving a mark changes only its anchor.
+      return syncPromptLine(existingPrompt, {
+        prevLine: oldLines.get(removed[0]!)!, prevPrefix: removed[0]!, nextLine: newLines.get(added[0]!)!, mediaName,
+      });
+    }
+    let prompt = existingPrompt;
+    for (const key of new Set([...oldLines.keys(), ...newLines.keys()])) {
+      const prevLine = oldLines.get(key) ?? null;
+      const nextLine = newLines.get(key) ?? null;
+      if (prevLine !== nextLine) {
+        prompt = syncPromptLine(prompt, { prevLine, prevPrefix: prevLine ? key : null, nextLine, mediaName });
+      }
+    }
+    return prompt;
+  }
   if (prevBlock && existingPrompt.includes(prevBlock)) {
     return existingPrompt.replace(prevBlock, nextBlock).replace(/\n{3,}/g, "\n\n").trim();
   }
@@ -179,6 +245,12 @@ interface MarkContext {
   readonly adapter?: DraftSyncAdapter | undefined;
   readonly emptyLabel?: string | undefined;
   readonly locale?: "zh" | "en" | undefined;
+}
+
+interface FrameInput extends MarkContext {
+  mediaName: string;
+  time: number;
+  baseFrame: CapturedVideoFrame;
 }
 
 export function markImageIds(mark: VideoMarkupMark): string[] {
@@ -344,17 +416,26 @@ export class VideoMarkupStore {
     return after;
   }
 
-  addStroke(input: MarkContext & {
-    mediaName: string; time: number; stroke: FreehandStroke; baseFrame: CapturedVideoFrame;
-  }): VideoMarkupMark {
+  addFrame(input: FrameInput): VideoMarkupMark {
+    return this.addToFrame(input);
+  }
+
+  addStroke(input: FrameInput & { stroke: FreehandStroke }): VideoMarkupMark {
+    return this.addToFrame(input, input.stroke);
+  }
+
+  private addToFrame(input: FrameInput, stroke?: FreehandStroke): VideoMarkupMark {
     const bucket = this.ensureBucket(input.videoKey, input.mediaName);
     const existing = findMarkNearTime(bucket.marks.filter(m => !m.range), input.time);
+    if (!stroke && existing?.frameNoteIndex !== undefined) return existing;
     const id = existing?.id ?? markId();
     const base = existing ?? {
       id, imageId: `markup-${id}`, time: input.time, timecode: formatTimecode(input.time),
       strokes: [], note: "", baseFrame: input.baseFrame, updatedAt: Date.now(),
     };
-    return this.change(bucket, input, existing, { ...base, strokes: [...base.strokes, input.stroke] })!;
+    return this.change(bucket, input, existing, stroke
+      ? { ...base, strokes: [...base.strokes, stroke] }
+      : { ...base, frameNoteIndex: base.strokes.length })!;
   }
 
   addRange(input: MarkContext & {
@@ -429,7 +510,7 @@ export class VideoMarkupStore {
     const current = bucket.marks.find(m => m.id === prior.id) ?? null;
     const updated = target && current ? {
       ...target,
-      note: current.note,
+      note: target.frameNoteIndex === current.frameNoteIndex ? current.note : target.note,
       strokes: target.strokes.map(s => {
         const match = current.strokes.find(t => t.id === s.id);
         return match?.note !== undefined ? { ...s, note: match.note } : s;
@@ -471,8 +552,17 @@ export class VideoMarkupStore {
         continue;
       }
       let previous: VideoMarkupMark | null = null;
-      for (let i = Math.max(1, mark.strokes.length - 39); i < mark.strokes.length; i++) {
-        const partial = { ...mark, strokes: mark.strokes.slice(0, i) };
+      // Replay the frame note in its original position among region additions.
+      const total = mark.strokes.length + Number(mark.frameNoteIndex !== undefined);
+      for (let i = Math.max(1, total - 39); i < total; i++) {
+        const beforeNote = mark.frameNoteIndex !== undefined && i <= mark.frameNoteIndex;
+        const count = mark.frameNoteIndex !== undefined && !beforeNote ? i - 1 : i;
+        const partial = {
+          ...mark,
+          note: beforeNote ? "" : mark.note,
+          frameNoteIndex: beforeNote ? undefined : mark.frameNoteIndex,
+          strokes: mark.strokes.slice(0, count),
+        };
         bucket.past.push({ before: previous, after: partial });
         previous = partial;
       }

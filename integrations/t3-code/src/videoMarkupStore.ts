@@ -45,6 +45,9 @@ export interface VideoMarkupMark {
   readonly time: number;
   readonly timecode: string;
   readonly strokes: ReadonlyArray<FreehandStroke>;
+  // Present, even while empty, when a whole-frame comment shares this capture.
+  readonly frameNote?: string | undefined;
+  readonly frameNoteIndex?: number | undefined;
   readonly note: string;
   readonly baseFrame: CapturedMediaFrame;
   readonly updatedAt: number;
@@ -294,65 +297,117 @@ function getStrokeBounds(stroke: FreehandStroke): {
   };
 }
 
-/** Formats normalized box coordinates for AI precision (matches #1/#2 badges on multi-box frames). */
 export function formatStrokesCoords(strokes: ReadonlyArray<FreehandStroke>): string {
-  const boxes = strokes
+  return strokes
     .map((stroke) => getStrokeBounds(stroke))
-    .filter((b): b is NonNullable<typeof b> => b !== null);
-  if (boxes.length === 0) return "";
-  if (boxes.length === 1) {
-    const b = boxes[0]!;
-    return `(${vmText("区域", "box")} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`;
-  }
-  const parts = boxes.map((b, i) => `#${i + 1} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%`);
-  return `(${parts.join("; ")})`;
+    .filter((b): b is NonNullable<typeof b> => b !== null)
+    .map((b) => `(${vmText("区域", "box")} ${b.x1}%,${b.y1}%→${b.x2}%,${b.y2}%)`)
+    .join(" ");
 }
 
 function prefix(mediaName: string, mark: Pick<VideoMarkupMark, "timecode">) {
   return mediaName ? `[${mediaName} @ ${mark.timecode}]` : `[@ ${mark.timecode}]`;
 }
 
-function aggregateNotes(strokes: readonly FreehandStroke[]): string {
-  if (strokes.length === 1) return strokes[0]?.note ?? "";
-  if (!strokes.some((s) => s.note?.trim())) return "";
-  return strokes.map((stroke, i) => `#${i + 1} ${stroke.note?.trim() || "–"}`).join(" · ");
-}
+export { prefix as videoMarkupAnchor };
 
 export function formatMarkPromptLine(
   mediaName: string,
   mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note" | "endTime">,
 ): string {
-  const empty = mark.endTime === undefined ? vmText("已框选", "Marked") : vmText("片段", "Clip");
+  const empty =
+    mark.endTime !== undefined
+      ? vmText("片段", "Clip")
+      : mark.strokes.length
+        ? vmText("已框选", "Marked")
+        : vmText("整帧", "Whole frame");
   return `${prefix(mediaName, mark)} ${mark.note.trim() || empty}`;
+}
+
+// Pair unedited region notes with their coordinates. A manually rewritten line must
+// never pick up old wording that still exists on the player's boxes.
+function expandMarkLine(anchor: string, fullAnchor: string, mark: VideoMarkupMark, line: string) {
+  const detail =
+    mark.endTime !== undefined
+      ? vmText("（起点、中间、终点三帧）", "(start, middle and end frames)")
+      : formatStrokesCoords(mark.strokes);
+  const expanded = [fullAnchor, detail].filter(Boolean).join(" ");
+  if (line.startsWith(expanded)) return line;
+  if (mark.strokes.length && mark.note.trim()) {
+    const parts = mark.strokes.map((stroke) =>
+      [formatStrokesCoords([stroke]), stroke.note?.trim()].filter(Boolean).join(" "),
+    );
+    if (mark.frameNote?.trim()) {
+      parts.unshift(`(${vmText("整帧", "whole frame")}) ${mark.frameNote.trim()}`);
+    }
+    const paired = fullAnchor + " " + parts.join(" · ");
+    if (line === mark.lastPromptLine || line === paired) return paired;
+  }
+  return expanded + line.slice(anchor.length);
 }
 
 // Keep coordinates out of the editable draft. Expand the actual edited line, once, at send.
 export function expandVideoMarkupPrompt(threadKey: string, prompt: string): string {
-  const details = new Map<string, string>();
+  const details = new Map<string, { mark: VideoMarkupMark; fullAnchor: string }>();
   for (const { mediaName, compact, marks } of getVideoMarkupBuckets(threadKey)) {
     for (const mark of marks) {
-      const detail =
-        mark.endTime === undefined
-          ? formatStrokesCoords(mark.strokes)
-          : vmText("（起点、中间、终点三帧）", "(start, middle and end frames)");
-      details.set(prefix(compact ? "" : mediaName, mark), `${prefix(mediaName, mark)} ${detail}`);
+      details.set(prefix(compact ? "" : mediaName, mark), {
+        mark,
+        fullAnchor: prefix(mediaName, mark),
+      });
     }
   }
   if (!details.size) return prompt;
   return prompt
     .split("\n")
     .map((line) => {
-      for (const [anchor, expanded] of details) {
+      for (const [anchor, { mark, fullAnchor }] of details) {
         const offset = videoMarkupAnchorOffset(line, anchor);
         if (offset < 0) continue;
         details.delete(anchor);
-        return line.startsWith(expanded, offset)
-          ? line
-          : line.slice(0, offset) + expanded + line.slice(offset + anchor.length);
+        return line.slice(0, offset) + expandMarkLine(anchor, fullAnchor, mark, line.slice(offset));
       }
       return line;
     })
     .join("\n");
+}
+
+// Treat native composer edits as text edits, just like typing beside a box. Do not
+// rewrite the editor while the user is typing or add geometry undo entries.
+function readComposerNotes(bucket: VideoMarkupBucket, prompt: string): VideoMarkupBucket {
+  const lines = prompt.split("\n");
+  const marks = bucket.marks.map((mark) => {
+    const anchor = prefix(bucket.compact ? "" : bucket.mediaName, mark);
+    const line = lines.find((entry) => videoMarkupAnchorOffset(entry, anchor) >= 0);
+    if (!line) return mark;
+    const lastPromptLine = line.slice(videoMarkupAnchorOffset(line, anchor));
+    if (lastPromptLine === mark.lastPromptLine) return mark;
+    const raw = lastPromptLine.slice(anchor.length).replace(/^ /, "");
+    const note = raw.trim();
+    if (mark.endTime !== undefined) return { ...mark, lastPromptLine, note };
+
+    // Compact lines omit empty comments. Only split a rewrite when each visible
+    // part has a matching target. A single comment can contain literal separators.
+    const slots = [mark.frameNote, ...mark.strokes.map((stroke) => stroke.note)];
+    const visible = slots.flatMap((value, i) => (value?.trim() ? [i] : []));
+    const parts = raw.split(" · ");
+    const notes = new Map<number, string>();
+    const start = mark.frameNote !== undefined ? 0 : 1;
+    if (parts.length > 1 && parts.length === slots.length - start) {
+      parts.forEach((part, i) => notes.set(i + start, part.trim()));
+    } else if (visible.length > 1 && visible.length === parts.length) {
+      visible.forEach((slot, i) => notes.set(slot, parts[i]!.trim()));
+    } else {
+      const match = visible.find((slot) => slots[slot]?.trim() === note);
+      notes.set(match ?? visible[0] ?? start, note);
+    }
+    const frameNote = mark.frameNote !== undefined ? (notes.get(0) ?? "") : undefined;
+    return withStrokes(
+      { ...mark, lastPromptLine, frameNote },
+      mark.strokes.map((stroke, i) => ({ ...stroke, note: notes.get(i + 1) })),
+    );
+  });
+  return marks.some((mark, i) => mark !== bucket.marks[i]) ? { ...bucket, marks } : bucket;
 }
 
 function syncPrompt(
@@ -393,42 +448,6 @@ function syncPrompt(
   return trimmed + separator + after.lastPromptLine;
 }
 
-function drawNumberBadge(
-  ctx: CanvasRenderingContext2D,
-  label: string,
-  anchorX: number,
-  anchorY: number,
-  width: number,
-  height: number,
-  scale: number,
-) {
-  const radius = Math.max(9.5, 11 * scale);
-  const cx = Math.max(radius + 3, Math.min(width - radius - 3, anchorX));
-  const cy = Math.max(radius + 3, Math.min(height - radius - 3, anchorY));
-
-  ctx.save();
-  ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-  ctx.shadowBlur = 4 * scale;
-  ctx.fillStyle = "rgba(255, 255, 255, 0.96)";
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius + Math.max(1.6, 1.8 * scale), 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#ff3b30";
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#ffffff";
-  ctx.font = `700 ${Math.round(radius * 1.15)}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, cx, cy + 0.5);
-  ctx.restore();
-}
-
-/** Draws crisp coral-red boxes (default) or freehand strokes with dual-contrast halo and auto-numbering on >=2 strokes. */
 export function drawMarkupStrokes(
   ctx: CanvasRenderingContext2D,
   strokes: ReadonlyArray<FreehandStroke>,
@@ -438,16 +457,11 @@ export function drawMarkupStrokes(
   const scale = Math.max(0.9, Math.min(2.4, Math.min(width, height) / 480));
   const coreWidth = Math.max(3, 3.6 * scale);
   const haloWidth = coreWidth + Math.max(2.4, 3 * scale);
-  const showNumbers = strokes.length >= 2;
-  const badgeAnchors: Array<{ readonly index: number; readonly x: number; readonly y: number }> =
-    [];
-
   ctx.save();
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
-  for (let sIdx = 0; sIdx < strokes.length; sIdx++) {
-    const stroke = strokes[sIdx]!;
+  for (const stroke of strokes) {
     if (stroke.points.length < 2) continue;
     const pts = stroke.points.map((p) => ({ x: p.x * width, y: p.y * height }));
     if (stroke.kind !== "freehand") {
@@ -482,7 +496,6 @@ export function drawMarkupStrokes(
       traceBox();
       ctx.stroke();
 
-      if (showNumbers) badgeAnchors.push({ index: sIdx + 1, x, y });
       continue;
     }
 
@@ -510,14 +523,8 @@ export function drawMarkupStrokes(
     ctx.lineWidth = coreWidth;
     trace();
     ctx.stroke();
-
-    if (showNumbers) badgeAnchors.push({ index: sIdx + 1, x: pts[0]!.x, y: pts[0]!.y });
   }
   ctx.restore();
-
-  for (const anchor of badgeAnchors) {
-    drawNumberBadge(ctx, String(anchor.index), anchor.x, anchor.y, width, height, scale);
-  }
 }
 
 export async function renderMarkedFramePng(
@@ -766,7 +773,12 @@ export function restoreVideoMarkupDraft(
       writeDraft(() =>
         useComposerDraftStore.getState().setPrompt(draftTarget(threadKey), lines.join("\n")),
       );
-    publish({ ...current, marks: marks.sort((a, b) => a.time - b.time) });
+    publish(
+      readComposerNotes(
+        { ...current, marks: marks.sort((a, b) => a.time - b.time) },
+        lines.join("\n"),
+      ),
+    );
   }
 }
 
@@ -803,8 +815,11 @@ function ensureDraftSubscription() {
         publish({ ...bucket, marks: EMPTY_MARKS }, !held);
         continue;
       }
+      const current =
+        draft.prompt !== prior?.prompt ? readComposerNotes(bucket, draft.prompt) : bucket;
+      if (current !== bucket) publish(current);
       const ids = new Set(draft.images.map((image) => image.id));
-      for (const mark of bucket.marks) {
+      for (const mark of current.marks) {
         if (!mark.imageIds.some((id) => !ids.has(id))) continue;
         if (
           mark.syncStatus !== "synced" &&
@@ -845,9 +860,9 @@ export function ensureVideoMarkupLoaded(threadKey: string): Promise<void> {
             ? { ...mark, syncStatus: "pending" as const }
             : mark,
         );
-        const bucket = { ...saved, marks };
+        const bucket = readComposerNotes({ ...saved, marks }, draft.prompt);
         publish(bucket, false);
-        for (const mark of marks) {
+        for (const mark of bucket.marks) {
           if (mark.syncStatus === "pending") void syncMarkImageToDraft(bucket, mark);
         }
       }
@@ -936,22 +951,37 @@ function newMark(
 }
 
 function withStrokes(mark: VideoMarkupMark, strokes: readonly FreehandStroke[]): VideoMarkupMark {
-  return { ...mark, strokes, note: aggregateNotes(strokes) };
+  const note = [mark.frameNote?.trim(), ...strokes.map((stroke) => stroke.note?.trim())]
+    .filter(Boolean)
+    .join(" · ");
+  return { ...mark, strokes, note };
 }
 
-export function addVideoMarkupStroke(
-  input: NewMark & {
-    readonly stroke: FreehandStroke;
-    readonly baseFrame: CapturedMediaFrame;
-    readonly selectedMarkId?: string | undefined;
-  },
-): VideoMarkupMark {
+interface FrameInput extends NewMark {
+  readonly baseFrame: CapturedMediaFrame;
+  readonly selectedMarkId?: string | undefined;
+}
+
+function frameTarget(input: FrameInput) {
   const bucket = ensureBucket(input);
   const matching = bucket.marks.filter(
     (mark) => mark.endTime === undefined && sameVideoFrame(mark.time, input.time),
   );
   const before = matching.find((mark) => mark.id === input.selectedMarkId) ?? matching[0];
-  const mark = before ?? newMark(input.time, input.baseFrame);
+  return { bucket, before, mark: before ?? newMark(input.time, input.baseFrame) };
+}
+
+export function addVideoMarkupFrame(input: FrameInput): VideoMarkupMark {
+  const { bucket, before, mark } = frameTarget(input);
+  if (mark.frameNote !== undefined) return mark;
+  const after = { ...mark, frameNote: "", frameNoteIndex: mark.strokes.length };
+  return commitChange(bucket, before, after, "record", input.onAttachFallback)!;
+}
+
+export function addVideoMarkupStroke(
+  input: FrameInput & { readonly stroke: FreehandStroke },
+): VideoMarkupMark {
+  const { bucket, before, mark } = frameTarget(input);
   const after = withStrokes(mark, [...mark.strokes, input.stroke]);
   return commitChange(bucket, before, after, "record", input.onAttachFallback)!;
 }
@@ -997,6 +1027,9 @@ export function setVideoMarkupNote(
     input,
     (mark) => {
       if (mark.endTime !== undefined) return { ...mark, note: input.note };
+      if (input.strokeId === undefined && mark.frameNote !== undefined) {
+        return withStrokes({ ...mark, frameNote: input.note }, mark.strokes);
+      }
       const id = input.strokeId ?? mark.strokes.at(-1)?.id;
       return withStrokes(
         mark,
@@ -1071,14 +1104,25 @@ function restoreChange(
       );
   let next = restore;
   if (!entry) {
-    // After a refresh there is geometry but no undo history. Undo one stroke as usual.
+    // After a refresh the insertion index still orders a frame note among its regions.
     if (redo || !current) return null;
-    next =
-      current.strokes.length > 1 ? withStrokes(current, current.strokes.slice(0, -1)) : undefined;
+    if (current.strokes.length && current.frameNoteIndex === current.strokes.length) {
+      next = withStrokes(
+        { ...current, frameNote: undefined, frameNoteIndex: undefined },
+        current.strokes,
+      );
+    } else if (
+      current.strokes.length > 1 ||
+      (current.strokes.length > 0 && current.frameNote !== undefined)
+    ) {
+      next = withStrokes(current, current.strokes.slice(0, -1));
+    }
   } else if (next && current && next.endTime === undefined) {
     // Text edits belong to the text field's own undo stack. Keep edits on surviving boxes.
     next = withStrokes(
-      next,
+      next.frameNote !== undefined && current.frameNote !== undefined
+        ? { ...next, frameNote: current.frameNote }
+        : next,
       next.strokes.map((stroke) => {
         const latest = current.strokes.find((item) => item.id === stroke.id);
         return latest ? { ...stroke, note: latest.note } : stroke;

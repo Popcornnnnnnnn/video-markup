@@ -4,6 +4,7 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { flushVideoMarkupPersistence } from "./videoMarkupPersistence";
 import {
+  addVideoMarkupFrame,
   addVideoMarkupRange,
   addVideoMarkupStroke,
   ensureVideoMarkupLoaded,
@@ -52,7 +53,8 @@ it("keeps neighboring frames separate, restores editable geometry and expands no
   addVideoMarkupStroke({ ...scope, time: 1 / 60, baseFrame, stroke });
   await synced();
   expect(draft()?.images).toHaveLength(2);
-  expect(draft()?.prompt).toContain("#1 Move title · #2 Crop");
+  expect(draft()?.prompt).toContain("Move title · Crop");
+  expect(draft()?.prompt).not.toContain("#");
   expect(draft()?.prompt).not.toContain("%");
   resetVideoMarkupStoreForTests();
   await ensureVideoMarkupLoaded(threadKey);
@@ -67,7 +69,15 @@ it("keeps neighboring frames separate, restores editable geometry and expands no
       ],
     },
   });
-  expect(expandVideoMarkupPrompt(threadKey, draft()!.prompt)).toContain("#1 0%,0%→100%,100%");
+  const outgoing = expandVideoMarkupPrompt(threadKey, draft()!.prompt);
+  expect(outgoing).toContain("0%,0%→100%,100%) Move title");
+  expect(outgoing).toContain("10%,20%→40%,50%) Crop");
+  expect(outgoing).not.toContain("#");
+  expect(expandVideoMarkupPrompt(threadKey, outgoing)).toBe(outgoing);
+  const rewritten = draft()!.prompt.replace("Move title · Crop", "Leave both alone");
+  const edited = expandVideoMarkupPrompt(threadKey, rewritten);
+  expect(edited).toContain("Leave both alone");
+  expect(edited).not.toContain("Move title");
   undoVideoMarkupStroke(scope);
   expect(marks()[0]?.strokes[0]?.points).toEqual(stroke.points);
   redoVideoMarkupStroke(scope);
@@ -75,6 +85,116 @@ it("keeps neighboring frames separate, restores editable geometry and expands no
   expect(marks()[0]?.strokes[0]?.note).toBe("Move title");
   expect(marks()[0]?.strokes[0]?.points[1]?.x).toBe(1);
   expect(draft()?.images).toHaveLength(2);
+});
+
+it("shares a frame capture across whole-frame and region comments and undoes each separately after reload", async () => {
+  const input = { ...scope, time: 0, baseFrame };
+  const frame = addVideoMarkupFrame(input);
+  const ref = { ...scope, markId: frame.id };
+  setVideoMarkupNote({ ...ref, note: "Soften the lighting" });
+  expect(addVideoMarkupFrame(input).frameNote).toBe("Soften the lighting");
+  expect(marks()[0]?.strokes).toEqual([]);
+  expect(expandVideoMarkupPrompt(threadKey, draft()!.prompt)).toBe(draft()!.prompt);
+  const boxed = addVideoMarkupStroke({ ...input, stroke });
+  setVideoMarkupNote({ ...ref, strokeId: stroke.id, note: "Crop" });
+  setVideoMarkupNote({ ...ref, note: "Warm the lighting" });
+  await synced();
+  expect(boxed.id).toBe(frame.id);
+  expect(draft()?.images.map((image) => image.id)).toEqual([frame.imageId]);
+  expect(draft()?.prompt).toContain("Warm the lighting · Crop");
+  const outgoing = expandVideoMarkupPrompt(threadKey, draft()!.prompt);
+  expect(outgoing).toContain("Warm the lighting · ");
+  expect(outgoing).toContain("10%,20%→40%,50%) Crop");
+  expect(expandVideoMarkupPrompt(threadKey, outgoing)).toBe(outgoing);
+  resetVideoMarkupStoreForTests();
+  await ensureVideoMarkupLoaded(threadKey);
+  undoVideoMarkupStroke(scope);
+  await synced();
+  expect(marks()[0]?.frameNote).toBe("Warm the lighting");
+  expect(marks()[0]?.strokes).toEqual([]);
+  expect(draft()?.prompt).not.toContain("Crop");
+  expect(draft()?.images).toHaveLength(1);
+  undoVideoMarkupStroke(scope);
+  expect(marks()).toHaveLength(0);
+  expect(draft()?.prompt ?? "").toBe("");
+  expect(draft()?.images ?? []).toHaveLength(0);
+  redoVideoMarkupStroke(scope);
+  redoVideoMarkupStroke(scope);
+  await synced();
+  expect(marks()[0]?.frameNote).toBe("Warm the lighting");
+  expect(marks()[0]?.strokes[0]?.note).toBe("Crop");
+});
+
+it("allows adding and undoing a whole-frame comment on an existing box", async () => {
+  const input = { ...scope, time: 0, baseFrame };
+  const box = addVideoMarkupStroke({ ...input, stroke });
+  const ref = { ...scope, markId: box.id };
+  setVideoMarkupNote({ ...ref, note: "Crop" });
+  addVideoMarkupFrame(input);
+  setVideoMarkupNote({ ...ref, note: "Cool the frame" });
+  await synced();
+  resetVideoMarkupStoreForTests();
+  await ensureVideoMarkupLoaded(threadKey);
+  undoVideoMarkupStroke(scope);
+  expect(marks()[0]?.frameNote).toBeUndefined();
+  expect(marks()[0]?.note).toBe("Crop");
+  redoVideoMarkupStroke(scope);
+  await synced();
+  expect(marks()[0]?.note).toBe("Cool the frame · Crop");
+  expect(draft()?.images).toHaveLength(1);
+});
+
+it("keeps the latest native composer wording when adding and undoing a region", async () => {
+  const input = { ...scope, videoKey: "draft-video:original", time: 0, baseFrame };
+  const frame = addVideoMarkupFrame(input);
+  const ref = { ...input, markId: frame.id };
+  setVideoMarkupNote({ ...ref, note: "Warmer" });
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(thread, "/side " + draft()!.prompt.replace("Warmer", "Cooler"));
+  const edited = draft()!.prompt;
+  expect(getVideoMarks(threadKey, input.videoKey)[0]?.frameNote).toBe("Cooler");
+  addVideoMarkupStroke({ ...input, stroke });
+  setVideoMarkupNote({ ...ref, strokeId: stroke.id, note: "Move" });
+  await synced();
+  expect(draft()!.prompt).toBe(edited + " · Move");
+  const outgoing = expandVideoMarkupPrompt(threadKey, draft()!.prompt);
+  expect(outgoing).toContain("Cooler · ");
+  expect(outgoing).toContain("10%,20%→40%,50%) Move");
+  expect(outgoing).not.toContain("Warmer");
+  undoVideoMarkupStroke(input);
+  expect(draft()!.prompt).toBe(edited);
+  redoVideoMarkupStroke(input);
+  await synced();
+  expect(draft()!.prompt).toBe(edited + " · Move");
+});
+
+it("uses native edits on surviving boxes, even after reload and a later player edit", async () => {
+  const input = { ...scope, time: 0, baseFrame };
+  const first = addVideoMarkupStroke({ ...input, stroke: { ...stroke, note: "Original" } });
+  addVideoMarkupStroke({ ...input, stroke: { ...stroke, id: "b", note: "Second" } });
+  await synced();
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(thread, draft()!.prompt.replace("Original", "Updated"));
+  resetVideoMarkupStoreForTests();
+  await ensureVideoMarkupLoaded(threadKey);
+  expect(marks()[0]?.strokes[0]?.note).toBe("Updated");
+  setVideoMarkupNote({ ...scope, markId: first.id, strokeId: "b", note: "Move" });
+  expect(draft()!.prompt).toContain("Updated · Move");
+  undoVideoMarkupStroke(scope);
+  await synced();
+  expect(draft()!.prompt).toContain("Updated");
+  expect(draft()!.prompt).not.toContain("Move");
+});
+
+it("reflects composer changes on clip notes without changing the attachments", async () => {
+  addVideoMarkupRange({ ...scope, time: 0, endTime: 1, frames: [baseFrame, baseFrame, baseFrame] });
+  await synced();
+  const current = draft()!;
+  const anchor = current.prompt.slice(0, current.prompt.indexOf("]") + 1);
+  useComposerDraftStore.getState().setPrompt(thread, anchor + " Skip this");
+  expect(marks()[0]?.note).toBe("Skip this");
+  expect(draft()!.images).toEqual(current.images);
+  expect(expandVideoMarkupPrompt(threadKey, draft()!.prompt)).toContain("Skip this");
 });
 
 it("never reports rejected frames as synced and deletes all three frames when a range is removed", async () => {
