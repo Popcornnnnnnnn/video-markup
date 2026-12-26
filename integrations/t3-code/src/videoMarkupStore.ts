@@ -708,6 +708,17 @@ export function retryVideoMarkupSync(input: MarkRef & { onAttachFallback?: Fallb
   void syncMarkImageToDraft(bucket, mark, input.onAttachFallback);
 }
 
+// A transport may release the draft before the server replies. The send handler
+// keeps its own snapshot until acknowledgement, including for side chats.
+export function restoreVideoMarkupDraft(snapshot: readonly VideoMarkupBucket[]) {
+  for (const bucket of snapshot) {
+    if (!bucket.threadKey || getVideoMarks(bucket.threadKey, bucket.videoKey).length) continue;
+    const ids = new Set(readDraft(bucket.threadKey)?.images.map((image) => image.id));
+    const marks = bucket.marks.filter((mark) => mark.imageIds.every((id) => ids.has(id)));
+    publish({ ...bucket, marks });
+  }
+}
+
 function ensureDraftSubscription() {
   if (draftUnsubscribe) return;
   draftUnsubscribe = useComposerDraftStore.subscribe((state, previous) => {
@@ -720,11 +731,7 @@ function ensureDraftSubscription() {
       for (const [key, held] of sending) {
         if (state.sendingDraftsByThreadKey[held.draftKey]) continue;
         sending.delete(key);
-        const { bucket } = held;
-        if (!bucket.threadKey || buckets.get(key)?.marks.length) continue;
-        const ids = new Set(readDraft(bucket.threadKey)?.images.map((image) => image.id));
-        const marks = bucket.marks.filter((mark) => mark.imageIds.every((id) => ids.has(id)));
-        publish({ ...bucket, marks });
+        restoreVideoMarkupDraft([held.bucket]);
       }
     }
     for (const [key, bucket] of buckets) {

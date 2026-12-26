@@ -7,6 +7,7 @@ export function bindPersistence(
   key: string,
   input: Omit<Parameters<VideoMarkupStore["restore"]>[0], "marks">,
   onError: () => void,
+  onReady: () => void,
 ) {
   let disposed = false;
   // A reload can abort outstanding IndexedDB writes. Invalidate the old draft
@@ -15,12 +16,14 @@ export function bindPersistence(
   let db: IDBDatabase | undefined;
   let unsubscribe: (() => void) | undefined;
   function fail() {
+    onReady();
     if (!disposed) onError();
   }
   try {
     const open = indexedDB.open("video-markup-drafts", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("marks");
     open.onerror = fail;
+    open.onblocked = () => { fail(); disposed = true; };
     open.onsuccess = () => {
       db = open.result;
       if (disposed) return db.close();
@@ -68,6 +71,7 @@ export function bindPersistence(
           }
         };
         unsubscribe = store.subscribe(save);
+        onReady();
         save();
       };
     };
@@ -76,6 +80,7 @@ export function bindPersistence(
   }
   return () => {
     disposed = true;
+    onReady();
     unsubscribe?.();
     db?.close();
   };

@@ -21,7 +21,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { bindPersistence } from "../core/persistence.js";
-import { getVideoFrameTime, seekVideoFrame, captureVideoRange, stepVideoFrame, watchVideoTiming } from "../core/timing.js";
+import { prepareVideoTiming, getVideoFrameTime, seekVideoFrame, captureVideoRange, stepVideoFrame, watchVideoTiming } from "../core/timing.js";
 import { captureVideoFrame } from "../core/capture.js";
 import {
   computeObjectContainRect, boxCorners, hitTest, transformBox, type StrokeHit,
@@ -193,12 +193,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     };
   }, [props.src, store, videoKey, clearPendingNudge]);
 
+  const restored = useRef(Promise.resolve());
   const adapterRef = useRef(props.adapter);
   adapterRef.current = props.adapter;
   useEffect(() => {
     if (!props.persistenceKey) return;
+    let finish!: () => void;
+    restored.current = new Promise<void>(resolve => { finish = resolve; });
     return bindPersistence(store, props.persistenceKey, { videoKey, adapter: adapterRef.current,
-      locale, emptyLabel, mediaName: props.name }, () => setStorageFailed(true));
+      locale, emptyLabel, mediaName: props.name }, () => setStorageFailed(true), finish);
   }, [store, props.persistenceKey, videoKey, props.name, locale, emptyLabel]);
 
   const syncMetrics = useCallback(() => {
@@ -627,7 +630,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }
     const token = Symbol();
     captures.current.add(token);
-    await waitForSeekSettled(video);
+    await Promise.all([waitForSeekSettled(video), prepareVideoTiming(video), restored.current]);
     if (!captures.current.has(token)) return;
     if (video.seeking || !video.paused) {
       captures.current.delete(token);
@@ -780,7 +783,9 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     rangeCapture.current = request;
     setCapturing(true);
     try {
-      const frames = await captureVideoRange(video, drag.start, end, request.signal);
+      const [frames] = await Promise.all([
+        captureVideoRange(video, drag.start, end, request.signal), restored.current,
+      ]);
       if (request.signal.aborted) return;
       if (frames[0].time === frames[1].time || frames[1].time === frames[2].time) {
         flashNotice(isZh ? "请至少选择三帧" : "Select at least three frames");

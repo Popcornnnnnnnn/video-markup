@@ -244,7 +244,8 @@ export function getVideoFrameTime(video: HTMLVideoElement, time = video.currentT
   if (Number.isFinite(video.duration))
     time = Math.max(0, Math.min(time, video.duration - 2 * SEEK_EPSILON));
   if (data?.times) return data.times[frameAt(data.times, time)]!;
-  if (data?.step) return Math.floor((time + SEEK_EPSILON) / data.step) * data.step;
+  // An observed interval estimates a step, never an absolute frame boundary.
+  // Rounding the playhead to a changing estimate makes saved timestamps unreachable.
   return time;
 }
 

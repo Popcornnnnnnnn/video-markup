@@ -53,3 +53,12 @@ Try marking two regions on one frame, then undo twice. The first undo leaves the
 [host.patch](host.patch) wires the player into Markdown and expanded previews, carries the playback position and draft attachment ID, and preserves the video tile after undo and reload. It also connects the composer review row, storage fallback and send checks. The plugin uses T3 Code's existing styles and dependencies. Upstream code is covered by the [T3 Code license](T3-CODE-LICENSE).
 
 To turn off player gestures, set `localStorage.setItem("t3-video-markup-enabled", "false")` in the frontend's DevTools and reload. Remove that key and reload to enable them again. This switch leaves the draft and send hooks installed.
+
+### Test the installed integration
+
+For a development checkout, copy the [browser tests](tests/) alongside the installed plugin modules. Run these commands from the plugin repository with the same `T3` as above and Chromium available to Playwright.
+
+```bash
+cp -n integrations/t3-code/tests/*.ts* "$T3/apps/web/src/plugins/video-markup/"
+(cd "$T3/apps/web" && pnpm exec vp test run src/plugins/video-markup/)
+```

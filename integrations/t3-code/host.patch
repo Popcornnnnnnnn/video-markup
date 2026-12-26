@@ -437,14 +437,19 @@
                <div
 --- a/apps/web/src/components/chat/useComposerSend.ts
 +++ b/apps/web/src/components/chat/useComposerSend.ts
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,11 @@
  import * as Equal from "effect/Equal";
-+import { expandVideoMarkupPrompt, getVideoMarkupSyncStatus } from "../../plugins/video-markup/videoMarkupStore";
++import {
++  expandVideoMarkupPrompt,
++  getVideoMarkupBuckets,
++  getVideoMarkupSyncStatus,
++  restoreVideoMarkupDraft,
++} from "../../plugins/video-markup/videoMarkupStore";
 +import { vmText } from "../../plugins/video-markup/videoMarkupLocale";
  import { type M, useMessages, msg } from "gt-react";
  import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
-@@ -664,6 +666,18 @@
+@@ -664,6 +671,19 @@
          };
        }
      }
@@ -460,10 +465,11 @@
 +      });
 +      return;
 +    }
++    const markupSnapshot = getVideoMarkupBuckets(markupKey);
      const startDraftAttachmentUploads = (
        attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
      ) => {
-@@ -707,7 +721,7 @@
+@@ -707,7 +727,7 @@
      if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
        const replyTo =
          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
@@ -472,7 +478,15 @@
        const { sendableTerminalContexts, hasSendableContent } = deriveComposerSendState({
          prompt,
          imageCount: sendCtx.images.length + sendCtx.files.length,
-@@ -912,7 +926,8 @@
+@@ -811,6 +831,7 @@
+             useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+           );
+           restoreComposerDraft(composerDraftTarget, { ...snapshot, draftText: promptAtSend });
++          restoreVideoMarkupDraft(markupSnapshot);
+           if (wasFollowUpDraft && !hadNewDraft) markFollowUpDraft(composerDraftTarget);
+         }
+         for (const image of snapshot.images) {
+@@ -912,7 +933,8 @@
        : promptAtSend;
      const replyTo =
        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
@@ -482,15 +496,32 @@
      if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
      if (queuedRunEdit.isEditing) {
        // A queued message stays in its thread, so saving `/side` would send it to main.
-@@ -1973,13 +1988,16 @@
+@@ -1093,6 +1115,9 @@
+       environmentContexts: composerEnvironmentContextsSnapshot,
+       messageText: messageTextForSend,
+     } = sendSnapshot;
++    const retrySnapshot = markupPrompt === draftPrompt
++      ? sendSnapshot
++      : { ...sendSnapshot, draftText: draftPrompt };
+     let projectIsGitRepo = knownIsGitRepo;
+     if (
+       knownIsGitRepo === undefined &&
+@@ -1541,6 +1566,8 @@
+         selections: multipleModelSelections,
+         targets: multipleTargets,
+         sendSnapshot,
++        retrySnapshot,
++        markupSnapshot,
+         createdAt: messageCreatedAt,
+         attachmentsPromise: turnAttachmentsPromise,
+         usesAttachmentUploads: turnUsesAttachmentUploads,
+@@ -1973,13 +2000,14 @@
            }),
          );
        } else {
 -        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
-+        const retrySnapshot = markupPrompt === draftPrompt
-+          ? sendSnapshot
-+          : { ...sendSnapshot, draftText: draftPrompt };
 +        const retryComposerImages = restoreComposerDraft(composerDraftTarget, retrySnapshot);
++        restoreVideoMarkupDraft(markupSnapshot);
          if (wasFollowUpDraft) markFollowUpDraft(composerDraftTarget);
          const cursor = collapseExpandedComposerCursor(
 -          sendSnapshot.draftText,
@@ -503,3 +534,50 @@
            composerImagesRef.current = retryComposerImages;
            composerFilesRef.current = composerFilesSnapshot;
            composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
+--- a/apps/web/src/components/chat/useMultipleModelSend.ts
++++ b/apps/web/src/components/chat/useMultipleModelSend.ts
+@@ -1,3 +1,4 @@
++import { restoreVideoMarkupDraft, type VideoMarkupBucket } from "../../plugins/video-markup/videoMarkupStore";
+ import { useMessages, msg, plural, part } from "gt-react";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+
+@@ -95,6 +96,8 @@
+     selections,
+     targets,
+     sendSnapshot,
++    retrySnapshot,
++    markupSnapshot,
+     createdAt,
+     attachmentsPromise,
+     usesAttachmentUploads,
+@@ -109,6 +112,8 @@
+     readonly selections: ReadonlyArray<ModelSelection>;
+     readonly targets: ReadonlyArray<MultipleModelTarget>;
+     readonly sendSnapshot: ComposerSendSnapshot;
++    readonly retrySnapshot: ComposerSendSnapshot;
++    readonly markupSnapshot: readonly VideoMarkupBucket[];
+     readonly createdAt: string;
+     readonly attachmentsPromise: ReturnType<typeof prepareTurnAttachments>;
+     readonly usesAttachmentUploads: boolean;
+@@ -260,15 +265,16 @@
+     const restoreFailedDraft = () => {
+       appAtomRegistry.set(fanoutSelectionsAtom, failedSelections);
+       if (clearedDraft) {
+-        restoreComposerDraft(composerDraftTarget, sendSnapshot);
++        restoreComposerDraft(composerDraftTarget, retrySnapshot);
++        restoreVideoMarkupDraft(markupSnapshot);
+         if (composerRef.current && currentRouteThreadKeyRef.current === routeThreadKey) {
+-          promptRef.current = sendSnapshot.draftText;
++          promptRef.current = retrySnapshot.draftText;
+           composerRef.current.resetCursorState({
+             cursor: collapseExpandedComposerCursor(
+-              sendSnapshot.draftText,
+-              sendSnapshot.draftText.length,
++              retrySnapshot.draftText,
++              retrySnapshot.draftText.length,
+             ),
+-            prompt: sendSnapshot.draftText,
++            prompt: retrySnapshot.draftText,
+             detectTrigger: true,
+           });
+         }

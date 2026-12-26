@@ -1,0 +1,159 @@
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { flushVideoMarkupPersistence } from "./videoMarkupPersistence";
+import {
+  addVideoMarkupRange,
+  addVideoMarkupStroke,
+  ensureVideoMarkupLoaded,
+  expandVideoMarkupPrompt,
+  getVideoMarkupBuckets,
+  restoreVideoMarkupDraft,
+  getVideoMarks,
+  getVideoMarkupSyncStatus,
+  redoVideoMarkupStroke,
+  resetVideoMarkupStoreForTests,
+  retryVideoMarkupSync,
+  setVideoMarkupNote,
+  undoVideoMarkupStroke,
+  updateVideoMarkupStroke,
+} from "./videoMarkupStore";
+
+const thread = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("video-store-test"));
+const threadKey = scopedThreadKey(thread);
+const scope = { threadKey, videoKey: "file:clip.mp4", mediaName: "clip.mp4" };
+const draft = () => useComposerDraftStore.getState().getComposerDraft(thread);
+const marks = () => getVideoMarks(threadKey, scope.videoKey);
+const status = () => getVideoMarkupSyncStatus(threadKey);
+const synced = () => vi.waitFor(() => expect(status()).toBe("synced"));
+const canvas = document.createElement("canvas");
+const baseFrame = { dataUrl: canvas.toDataURL(), width: 300, height: 150, timecode: "00:00.00s" };
+const stroke = {
+  id: "a",
+  points: [
+    { x: 0.1, y: 0.2 },
+    { x: 0.4, y: 0.5 },
+  ],
+};
+
+afterEach(async () => {
+  useComposerDraftStore.getState().clearComposerContent(thread);
+  await flushVideoMarkupPersistence();
+  resetVideoMarkupStoreForTests();
+});
+
+it("keeps neighboring frames separate, restores editable geometry and expands notes only for send", async () => {
+  const first = addVideoMarkupStroke({ ...scope, time: 0, baseFrame, stroke });
+  const ref = { ...scope, markId: first.id };
+  setVideoMarkupNote({ ...ref, strokeId: "a", note: "Move title" });
+  addVideoMarkupStroke({ ...scope, time: 0, baseFrame, stroke: { ...stroke, id: "b" } });
+  setVideoMarkupNote({ ...ref, strokeId: "b", note: "Crop" });
+  addVideoMarkupStroke({ ...scope, time: 1 / 60, baseFrame, stroke });
+  await synced();
+  expect(draft()?.images).toHaveLength(2);
+  expect(draft()?.prompt).toContain("#1 Move title · #2 Crop");
+  expect(draft()?.prompt).not.toContain("%");
+  resetVideoMarkupStoreForTests();
+  await ensureVideoMarkupLoaded(threadKey);
+  expect(marks()[0]?.strokes[1]?.note).toBe("Crop");
+  updateVideoMarkupStroke({
+    ...ref,
+    stroke: {
+      ...stroke,
+      points: [
+        { x: 0, y: 0 },
+        { x: 1, y: 1 },
+      ],
+    },
+  });
+  expect(expandVideoMarkupPrompt(threadKey, draft()!.prompt)).toContain("#1 0%,0%→100%,100%");
+  undoVideoMarkupStroke(scope);
+  expect(marks()[0]?.strokes[0]?.points).toEqual(stroke.points);
+  redoVideoMarkupStroke(scope);
+  await synced();
+  expect(marks()[0]?.strokes[0]?.note).toBe("Move title");
+  expect(marks()[0]?.strokes[0]?.points[1]?.x).toBe(1);
+  expect(draft()?.images).toHaveLength(2);
+});
+
+it("never reports rejected frames as synced and deletes all three frames when a range is removed", async () => {
+  const add = vi.spyOn(useComposerDraftStore.getState(), "addImages").mockReturnValueOnce([]);
+  const mark = addVideoMarkupRange({
+    ...scope,
+    time: 0,
+    endTime: 1,
+    frames: [baseFrame, baseFrame, baseFrame],
+  });
+  expect(status()).toBe("pending");
+  try {
+    await vi.waitFor(() => expect(status()).toBe("error"));
+    expect(draft()?.images).toHaveLength(0);
+  } finally {
+    add.mockRestore();
+  }
+  retryVideoMarkupSync({ ...scope, markId: mark.id });
+  await synced();
+  expect(draft()?.images.map((image) => image.id)).toEqual(mark.imageIds);
+  expect(draft()?.images).toHaveLength(3);
+  useComposerDraftStore.getState().removeImage(thread, mark.imageIds[1]!);
+  expect(marks()).toHaveLength(0);
+  expect(draft()?.images ?? []).toHaveLength(0);
+  expect(draft()?.prompt ?? "").toBe("");
+});
+
+it("hides a sending mark immediately and restores its geometry if T3 returns the failed draft", async () => {
+  const mark = addVideoMarkupStroke({ ...scope, time: 0, baseFrame, stroke });
+  await synced();
+  const current = draft()!;
+  const store = useComposerDraftStore.getState();
+  const send = Promise.withResolvers<void>();
+  store.clearComposerContent(thread, { keepSavedUntil: send.promise });
+  expect(marks()).toHaveLength(0);
+  store.setPrompt(thread, current.prompt);
+  store.addImages(thread, current.images);
+  send.resolve();
+  await send.promise;
+  expect(marks()[0]?.id).toBe(mark.id);
+  expect(expandVideoMarkupPrompt(threadKey, current.prompt)).toContain("10%,20%→40%,50%");
+});
+
+it("recovers a server rejection after the transport has already released the draft", async () => {
+  const mark = addVideoMarkupStroke({ ...scope, time: 0, baseFrame, stroke });
+  await synced();
+  const current = draft()!;
+  const snapshot = getVideoMarkupBuckets(threadKey);
+  const store = useComposerDraftStore.getState();
+  const send = Promise.withResolvers<void>();
+  store.clearComposerContent(thread, { keepSavedUntil: send.promise });
+  send.resolve();
+  await send.promise;
+  await flushVideoMarkupPersistence();
+  expect(marks()).toHaveLength(0);
+  store.setPrompt(thread, current.prompt);
+  store.addImages(thread, current.images);
+  restoreVideoMarkupDraft(snapshot);
+  resetVideoMarkupStoreForTests();
+  await ensureVideoMarkupLoaded(threadKey);
+  expect(marks()[0]?.id).toBe(mark.id);
+  expect(expandVideoMarkupPrompt(threadKey, draft()!.prompt)).toContain("10%,20%→40%,50%");
+});
+
+it("separates high-rate timestamps and two videos with the same name", async () => {
+  const first = addVideoMarkupStroke({ ...scope, time: 0.025, baseFrame, stroke });
+  const second = addVideoMarkupStroke({ ...scope, time: 4 / 120, baseFrame, stroke });
+  const third = addVideoMarkupStroke({
+    ...scope,
+    videoKey: "other",
+    time: first.time,
+    baseFrame,
+    stroke,
+  });
+  expect(first.timecode).not.toBe(second.timecode);
+  expect(first.lastPromptLine).not.toBe(third.lastPromptLine);
+  await synced();
+  useComposerDraftStore.getState().removeImage(thread, first.imageId);
+  expect(draft()?.prompt).toContain(second.lastPromptLine);
+  expect(draft()?.prompt).toContain(third.lastPromptLine);
+  expect(draft()?.prompt).not.toContain(first.lastPromptLine);
+});

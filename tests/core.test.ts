@@ -444,3 +444,27 @@ describe("review gestures and attachment status", () => {
     expect(store.getMarks(input.videoKey)).toHaveLength(0);
   });
 });
+
+it("keeps an early mark selectable when playback reveals a rounded frame interval", async () => {
+  const { watchVideoTiming, getVideoFrameTime, stepVideoFrame, seekVideoFrame } =
+    await import("../src/core/timing.js");
+  let next!: VideoFrameRequestCallback;
+  const video = Object.assign(new EventTarget(), {
+    src: "", currentSrc: "", currentTime: 10.02, duration: 60,
+    readyState: 2, paused: false, seeking: false,
+    requestVideoFrameCallback: (callback: VideoFrameRequestCallback) => { next = callback; return 1; },
+    cancelVideoFrameCallback: () => {},
+  }) as unknown as HTMLVideoElement;
+  const stop = watchVideoTiming(video);
+  try {
+    const mark = getVideoFrameTime(video);
+    for (let i = 0; i < 16; i++) {
+      next(0, { mediaTime: Math.round(i * 1000 / 30) / 1000, presentedFrames: i + 1 } as VideoFrameCallbackMetadata);
+    }
+    seekVideoFrame(video, mark);
+    expect(getVideoFrameTime(video)).toBeCloseTo(mark, 3);
+    expect(await stepVideoFrame(video, 1)).toBeCloseTo(mark + .033, 3);
+  } finally {
+    stop();
+  }
+});

@@ -32,6 +32,7 @@ import {
 } from "./frameCapture";
 import {
   addVideoMarkupStroke,
+  ensureVideoMarkupLoaded,
   addVideoMarkupRange,
   beginVideoMarkupCapture,
   updateVideoMarkupStroke,
@@ -925,7 +926,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       const at = videoEl.currentTime;
       const baseFrame = await captureCurrentBaseFrame();
       if (!baseFrame) throw new Error("No frame");
-      await prepareVideoTiming(videoEl);
+      await Promise.all([
+        prepareVideoTiming(videoEl),
+        props.threadKey && ensureVideoMarkupLoaded(props.threadKey),
+      ]);
       if (token !== captureId.current) return;
       const frameTime = getVideoFrameTime(videoEl, at);
       const mark = addVideoMarkupStroke({
@@ -1007,9 +1011,12 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     const done = beginVideoMarkupCapture(props.threadKey);
     setCapturing(true);
     try {
-      const frames = await captureVideoRange(videoEl, start, end, controller.signal);
+      const [frames] = await Promise.all([
+        captureVideoRange(videoEl, start, end, controller.signal),
+        props.threadKey && ensureVideoMarkupLoaded(props.threadKey),
+      ]);
       if (controller.signal.aborted) return;
-      if (frames[0].time === frames[2].time) {
+      if (frames[0].time === frames[1].time || frames[1].time === frames[2].time) {
         flashNotice(vmText("请选取更长的片段", "Select a longer clip"));
         return;
       }

@@ -53,3 +53,12 @@ T3CODE_WEB_SOURCEMAP=0 VITE_RELEASE_CHANNEL=nightly pnpm run build
 [host.patch](host.patch) 把播放器接入消息和放大预览，传递播放位置和草稿附件标识，并在撤销后刷新时保留原视频卡片。补丁也接入了批注列表、存储空间不足时的恢复逻辑和发送前检查。插件沿用 T3 Code 的样式和依赖。上游代码遵循 [T3 Code 许可证](T3-CODE-LICENSE)。
 
 要关闭播放器批注手势，在前端 DevTools 中执行 `localStorage.setItem("t3-video-markup-enabled", "false")` 后刷新。删除这个键并刷新即可重新启用。这个开关会保留草稿和发送相关功能。
+
+### 验证安装
+
+在开发用的 T3 Code 源码中，可以把[浏览器测试](tests/)复制到已安装的插件目录，验证草稿恢复、撤销和发送失败等情况。保留上文的 `T3` 变量，确保 Playwright 可使用 Chromium，然后在插件仓库根目录运行以下命令。
+
+```bash
+cp -n integrations/t3-code/tests/*.ts* "$T3/apps/web/src/plugins/video-markup/"
+(cd "$T3/apps/web" && pnpm exec vp test run src/plugins/video-markup/)
+```

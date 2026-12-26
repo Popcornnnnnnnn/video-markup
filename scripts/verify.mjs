@@ -174,8 +174,28 @@ try {
     await page.waitForSelector(".vm-status svg", { timeout: 5000 });
     await page.locator(".vm-dot").hover();
     await page.waitForSelector(".vm-preview img", { timeout: 3000 });
+    // Hold the initial database read until the reviewer has already drawn again.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("delay-restore")) return;
+      sessionStorage.setItem("delay-restore", "1");
+      const original = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (...args) {
+        const request = original.apply(this, args);
+        if (args[0] === "video-markup-drafts") {
+          request.addEventListener("success", event => {
+            event.stopImmediatePropagation();
+            window.resumeRestore = () => request.dispatchEvent(new Event("success"));
+          }, { once: true });
+        }
+        return request;
+      };
+    });
     await page.reload({waitUntil: "networkidle"});
-    await page.waitForSelector(".draft-thumb", { timeout: 5000 });
+    await page.waitForFunction(() => !!window.resumeRestore);
+    await drag(.15, .2, .42, .55);
+    await page.evaluate(() => window.resumeRestore());
+    await page.waitForFunction(() => document.querySelectorAll(".draft-thumb").length === 2, undefined, {timeout:5000});
+    await page.locator(".draft-row").filter({hasNotText: "First"}).locator("[data-remove-thumb]").click({force:true});
     await page.locator(".draft-jump").click();
     await page.waitForSelector(".vm-note-input", { timeout: 3000 });
     if (!(await page.locator(".draft-summary").textContent()).includes("#1 First")) errors.push("Editable notes not restored");
