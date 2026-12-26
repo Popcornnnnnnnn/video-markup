@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { fileContextReference } from "../../lib/composerContextRecords";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { releaseAttachmentUpload } from "../../lib/attachmentUploadQueue";
@@ -29,6 +31,7 @@ export interface VideoMarkupMark {
 }
 
 export interface PromptLineSyncUpdate {
+  readonly clearedVideoKey?: string | undefined;
   readonly prevLine: string | null;
   readonly prevPrefix: string | null;
   readonly nextLine: string | null;
@@ -173,13 +176,28 @@ export function syncPromptLine(
     : update.nextLine;
 }
 
+const DRAFT_VIDEO_PREFIX = "draft-video:";
+
 export function buildVideoMarkupKey(input: {
+  readonly draftFileId?: string | undefined;
+  readonly threadKey?: string | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
   readonly originalUrl?: string | undefined;
   readonly src?: string | null | undefined;
   readonly name: string;
 }): string {
+  // Opening a draft attachment twice creates different blob URLs for the same video.
+  if (input.draftFileId) return DRAFT_VIDEO_PREFIX + input.draftFileId;
   const asset = input.actionsSource?.asset;
+  const resource = asset?.resource;
+  if (input.threadKey && asset && resource?._tag === "attachment") {
+    const draft = useComposerDraftStore.getState().draftsByThreadKey[input.threadKey];
+    const file = draft?.files.find(
+      (entry) => entry.uploadEnvironmentId === asset.environmentId &&
+        entry.uploadedAttachmentId === resource.attachmentId,
+    );
+    if (file) return DRAFT_VIDEO_PREFIX + file.id;
+  }
   if (asset) return `asset:${asset.environmentId}:${JSON.stringify(asset.resource)}`;
   const ref = input.actionsSource?.reference;
   if (ref?.kind === "file") return `file:${ref.path}`;
@@ -187,6 +205,21 @@ export function buildVideoMarkupKey(input: {
   if (input.originalUrl) return `orig:${input.originalUrl}`;
   if (input.src) return `src:${input.src.split("#", 1)[0]}`;
   return `name:${input.name}`;
+}
+
+// Drop only the standalone chip for this draft video. Keep the file and inline prose.
+function withoutVideoChip(prompt: string, threadKey: string, videoKey?: string): string {
+  if (!videoKey?.startsWith(DRAFT_VIDEO_PREFIX)) return prompt;
+  const draft = useComposerDraftStore.getState().draftsByThreadKey[threadKey];
+  const file = draft?.files.find((entry) => DRAFT_VIDEO_PREFIX + entry.id === videoKey);
+  if (!file) return prompt;
+  const chip = formatInlineContextReference(fileContextReference(file));
+  const lines = prompt.split("\n");
+  const index = lines.findIndex((line) => line.trim() === chip);
+  if (index < 0) return prompt;
+  lines.splice(index, 1);
+  if (lines[index] === "") lines.splice(index, 1);
+  return lines.join("\n").trimEnd();
 }
 
 function bucketId(threadKey: string | null | undefined, videoKey: string): string {
@@ -423,7 +456,7 @@ function syncPromptLineToDraft(threadKey: string | null, update: PromptLineSyncU
   if (!target) return;
   const store = useComposerDraftStore.getState();
   const existing = store.draftsByThreadKey[threadKey]?.prompt ?? "";
-  const nextPrompt = syncPromptLine(existing, update);
+  const nextPrompt = withoutVideoChip(syncPromptLine(existing, update), threadKey, update.clearedVideoKey);
   if (nextPrompt !== existing) {
     store.setPrompt(target, nextPrompt);
   }
@@ -508,6 +541,7 @@ export function reconcileExternalImages(
   buckets.set(key, { ...bucket, marks: remaining });
   for (const mark of removed) {
     syncPromptLineToDraft(bucket.threadKey, {
+      clearedVideoKey: remaining.length === 0 ? bucket.videoKey : undefined,
       prevLine: mark.lastPromptLine ?? null,
       prevPrefix: `[${bucket.mediaName} @ ${mark.timecode}]`,
       nextLine: null,
@@ -694,6 +728,7 @@ export function removeVideoMarkupMark(input: {
   syncSeqByMarkId.delete(target.id);
   removeMarkImageFromDraft(nextBucket.threadKey, target.imageId);
   syncPromptLineToDraft(nextBucket.threadKey, {
+    clearedVideoKey: nextMarks.length === 0 ? bucket.videoKey : undefined,
     prevLine: target.lastPromptLine ?? null,
     prevPrefix: `[${bucket.mediaName} @ ${target.timecode}]`,
     nextLine: null,

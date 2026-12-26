@@ -339,8 +339,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       if (e.button === 3) handleUndo();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || !isActiveScope()) return;
+      if (e.isComposing || e.defaultPrevented) return;
       const target = e.target;
+      const owner = target instanceof Element ? target.closest("[data-markup-player]") : null;
+      if (owner ? owner !== rootRef.current : !isActiveScope()) return;
       const isEditable =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
@@ -449,6 +451,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         return;
       }
       g.drawing = true;
+      event.currentTarget.focus({ preventScroll: true });
       setIsDrawing(true);
       try {
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -645,6 +648,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   return (
     <div
       ref={rootRef}
+      data-markup-player=""
       data-video-markup-root="true"
       data-mode={isExpanded ? "expanded" : "inline"}
       data-fullscreen={isFullscreen ? "true" : undefined}
@@ -699,6 +703,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         <div
           data-video-markup-gesture="true"
           onPointerDown={onPointerDown}
+          tabIndex={-1}
           onPointerMove={onPointerMove}
           onPointerUp={(e) => void finishGesture(e, false)}
           onPointerCancel={(e) => void finishGesture(e, true)}

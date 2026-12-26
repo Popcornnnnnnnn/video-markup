@@ -129,6 +129,7 @@ function markHintSeen(): void {
 export interface VideoMarkupPlayerProps {
   readonly mode: "inline" | "expanded";
   readonly threadKey?: string | undefined;
+  readonly draftFileId?: string | undefined;
   readonly src: string | null;
   readonly label: string;
   readonly sourceFailed?: boolean | undefined;
@@ -153,6 +154,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const enabled = isVideoMarkupEnabled();
   const mediaName = props.label.trim() || props.actionsSource?.name || "video";
   const videoKey = buildVideoMarkupKey({
+    draftFileId: props.draftFileId,
+    threadKey: props.threadKey,
     actionsSource: props.actionsSource,
     originalUrl: props.originalUrl,
     src: props.src,
@@ -447,8 +450,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       if (e.button === 3) handleUndo();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || !isActiveScope()) return;
+      if (e.isComposing || e.defaultPrevented) return;
       const target = e.target;
+      const owner = target instanceof Element ? target.closest("[data-markup-player]") : null;
+      if (owner ? owner !== rootRef.current : !isActiveScope()) return;
       const isEditable =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
@@ -527,6 +532,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     if (!g.drawing) {
       if (Math.hypot(event.clientX - g.startClientX, event.clientY - g.startClientY) < DRAG_THRESHOLD_PX) return;
       g.drawing = true;
+      event.currentTarget.focus({ preventScroll: true });
       setIsDrawing(true);
       if (showHint) {
         setShowHint(false);
@@ -722,6 +728,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       />
       <div
         onPointerDown={onGesturePointerDown}
+        tabIndex={-1}
         onPointerMove={onGesturePointerMove}
         onPointerUp={(e) => void finishGesture(e, false)}
         onPointerCancel={(e) => void finishGesture(e, true)}
@@ -779,6 +786,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   return (
     <div
       ref={rootRef}
+      data-markup-player=""
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       className={cn(

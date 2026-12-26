@@ -14,7 +14,7 @@ This copies three self-contained modules into `apps/web/src/plugins/video-markup
 - `videoMarkupStore.ts` — shared reactive store synced live in-place into `useComposerDraftStore` + `releaseAttachmentUpload`
 - `VideoMarkupPlayer.tsx` — zero-chrome in-player markup overlay (inline, expanded, and container fullscreen)
 
-## 2. Wire the 4 host hooks in `apps/web/src`
+## 2. Wire the host hooks in `apps/web/src`
 
 1. **`components/media/MediaVideoPlayer.tsx`**:
    - Add optional props: `initialTime?: number | null`, `disableNativeFullscreen?: boolean`, `overlayActions?: ReactNode`.
@@ -24,9 +24,13 @@ This copies three self-contained modules into `apps/web/src/plugins/video-markup
 2. **`components/chat/ChatMarkdownMedia.tsx`** & **`components/ChatMarkdown.tsx`**:
    - Pass `onImageExpand` and `threadKey` (via `scopedThreadKey`) to `ChatMarkdownVideo`.
    - Render `<VideoMarkupPlayer mode="inline" ... />` in `ChatMarkdownVideo` so inline videos support direct drag-to-box-select, expand, and container fullscreen.
-3. **`components/chat/ExpandedImageDialog.tsx`**:
-   - Render `<VideoMarkupPlayer mode="expanded" threadKey={threadKey} ... />` inside `ExpandedVideo`.
+3. **`components/chat/ExpandedImagePreview.tsx`**:
+   - Add `draftFileId?: string` to `ExpandedImageItem`. In the draft video branch of `buildExpandedImagePreview`, set `draftFileId: selected.id` alongside `ownsSrc: true`. This identifies the attachment across reopened previews.
+4. **`components/chat/ExpandedImageDialog.tsx`**:
+   - Render `<VideoMarkupPlayer mode="expanded" threadKey={threadKey} draftFileId={item.draftFileId} ... />` inside `ExpandedVideo`.
    - In `Dialog`'s `onOpenChange`, cancel closing when `document.fullscreenElement` is active so pressing `Esc` exits fullscreen first.
+5. **`composerDraftStore.ts`**:
+   - In `toHydratedThreadDraft`, replace `...files.map(fileContextReference)` with `...files.filter((file) => videoMimeType(file) === null).map(fileContextReference)`. This keeps the original video tile without recreating a standalone filename chip after undo and reload. Existing inline references in the saved text stay intact.
 
 ## 3. Build & Load in T3 Code Desktop
 

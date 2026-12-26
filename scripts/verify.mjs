@@ -117,6 +117,21 @@ try {
     const box = await gesture.boundingBox();
     if (!box) throw new Error("Gesture overlay bounding box missing");
 
+    for (const modifier of ["Control", "Meta"]) {
+      await page.locator(".draft-textarea").focus();
+      await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5, { steps: 4 });
+      await page.mouse.up();
+      await page.waitForSelector(".draft-thumb", { timeout: 5000 });
+      await page.mouse.move(0, 0);
+      await page.keyboard.press(modifier + "+z");
+      await page.waitForSelector(".draft-thumb", { state: "detached", timeout: 5000 });
+      if (await page.locator(".draft-textarea").inputValue()) {
+        errors.push(modifier + "+Z left a frame comment behind");
+      }
+    }
+
     // Draw Box #1
     await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.2);
     await page.mouse.down();
