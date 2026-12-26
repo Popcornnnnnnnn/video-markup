@@ -2,8 +2,9 @@ import type { ContentRect, FreehandStroke, MarkupPoint } from "./types.js";
 
 export function formatTimecode(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00.00s";
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const ticks = Math.round(seconds * 100);
+  const mins = Math.floor(ticks / 6000);
+  const secs = (ticks % 6000) / 100;
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(2).padStart(5, "0")}s`;
 }
 
@@ -111,4 +112,54 @@ export function normalizeClientPoint(
     x: Math.max(0, Math.min(1, (clientX - (boxLeft + contentRect.left)) / cw)),
     y: Math.max(0, Math.min(1, (clientY - (boxTop + contentRect.top)) / ch)),
   };
+}
+
+export type StrokeHit = {
+  stroke: FreehandStroke;
+  corner?: MarkupPoint;
+  opposite?: MarkupPoint;
+};
+
+export function boxCorners(stroke: FreehandStroke) {
+  const a = stroke.points[0]!;
+  const b = stroke.points[stroke.points.length - 1]!;
+  return [a, { x: b.x, y: a.y }, b, { x: a.x, y: b.y }];
+}
+
+export function hitTest(
+  strokes: readonly FreehandStroke[],
+  point: MarkupPoint,
+  { width, height }: ContentRect,
+): StrokeHit | null {
+  if (!width || !height) return null;
+  const near = (p: MarkupPoint) => Math.hypot((p.x - point.x) * width, (p.y - point.y) * height) <= 9;
+  for (let i = strokes.length - 1; i >= 0; i--) {
+    const stroke = strokes[i]!;
+    if (stroke.kind === "freehand") {
+      if (stroke.points.some(near)) return { stroke };
+      continue;
+    }
+    const corners = boxCorners(stroke);
+    const corner = corners.findIndex(near);
+    if (corner >= 0) return { stroke, corner: corners[corner]!, opposite: corners[(corner + 2) % 4]! };
+    const [a, , b] = corners;
+    if (point.x >= Math.min(a!.x, b!.x) && point.x <= Math.max(a!.x, b!.x) &&
+        point.y >= Math.min(a!.y, b!.y) && point.y <= Math.max(a!.y, b!.y)) return { stroke };
+  }
+  return null;
+}
+
+export function transformBox(
+  hit: StrokeHit, start: MarkupPoint, point: MarkupPoint, rect: ContentRect,
+): FreehandStroke {
+  const { stroke, opposite } = hit;
+  if (opposite) {
+    if (Math.abs(opposite.x - point.x) * rect.width < 4 ||
+        Math.abs(opposite.y - point.y) * rect.height < 4) return stroke;
+    return { ...stroke, points: [opposite, point] };
+  }
+  const [a, b] = stroke.points;
+  const dx = Math.max(-Math.min(a!.x, b!.x), Math.min(1 - Math.max(a!.x, b!.x), point.x - start.x));
+  const dy = Math.max(-Math.min(a!.y, b!.y), Math.min(1 - Math.max(a!.y, b!.y), point.y - start.y));
+  return { ...stroke, points: stroke.points.map(p => ({ x: p.x + dx, y: p.y + dy })) };
 }

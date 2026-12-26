@@ -1,47 +1,64 @@
-# T3 Code Integration Guide
+# Video Markup for T3 Code
 
-This folder packages **video-markup** as a clean enhancement plugin for **T3 Code** (`pingdotgg/t3code`) Custom Frontend — with zero private host IDs, zero external services, and zero changes to the official T3 Code server.
+[简体中文](README.zh-CN.md)
 
-## 1. Copy plugin files into your T3 Code checkout
+Drag a box on a video while watching it in T3 Code. The player pauses and adds a timestamped line and an annotated PNG to your current draft. Add a note in the player or resume watching. You decide when to send.
 
-```bash
-chmod +x integrations/t3-code/install.sh
-./integrations/t3-code/install.sh /path/to/t3code
-```
+This is a community **Custom Frontend** integration for T3 Code Desktop. It changes only the web client. It requires a source checkout and a build. The patch targets [T3 Code v0.1.18-nightly.20261225.6774](https://github.com/pingdotgg/t3code/tree/v0.1.18-nightly.20261225.6774) (`b601fc0`). Other revisions may need adjustments.
 
-This copies three self-contained modules into `apps/web/src/plugins/video-markup/`:
-- `frameCapture.ts` — same-origin & cross-origin CORS/blob frame capture (works cleanly from `t3code://app` to local `http://127.0.0.1:<port>/api/assets/...`)
-- `videoMarkupStore.ts` — shared reactive store synced live in-place into `useComposerDraftStore` + `releaseAttachmentUpload`
-- `VideoMarkupPlayer.tsx` — zero-chrome in-player markup overlay (inline, expanded, and container fullscreen)
+## Install
 
-## 2. Wire the host hooks in `apps/web/src`
-
-1. **`components/media/MediaVideoPlayer.tsx`**:
-   - Add optional props: `initialTime?: number | null`, `disableNativeFullscreen?: boolean`, `overlayActions?: ReactNode`.
-   - On `<video>`: set `crossOrigin={actionsSource?.asset && !src.startsWith("blob:") ? "anonymous" : undefined}` and `controlsList={disableNativeFullscreen ? "nofullscreen" : undefined}`.
-   - Apply `initialTime` once inside `onLoadedMetadata`.
-   - Render `{!onOpen && src !== null && !failed ? overlayActions : null}` inside the outer `data-media-video-player="true"` span.
-2. **`components/chat/ChatMarkdownMedia.tsx`** & **`components/ChatMarkdown.tsx`**:
-   - Pass `onImageExpand` and `threadKey` (via `scopedThreadKey`) to `ChatMarkdownVideo`.
-   - Render `<VideoMarkupPlayer mode="inline" ... />` in `ChatMarkdownVideo` so inline videos support direct drag-to-box-select, expand, and container fullscreen.
-3. **`components/chat/ExpandedImagePreview.tsx`**:
-   - Add `draftFileId?: string` to `ExpandedImageItem`. In the draft video branch of `buildExpandedImagePreview`, set `draftFileId: selected.id` alongside `ownsSrc: true`. This identifies the attachment across reopened previews.
-4. **`components/chat/ExpandedImageDialog.tsx`**:
-   - Render `<VideoMarkupPlayer mode="expanded" threadKey={threadKey} draftFileId={item.draftFileId} ... />` inside `ExpandedVideo`.
-   - In `Dialog`'s `onOpenChange`, cancel closing when `document.fullscreenElement` is active so pressing `Esc` exits fullscreen first.
-5. **`composerDraftStore.ts`**:
-   - In `toHydratedThreadDraft`, replace `...files.map(fileContextReference)` with `...files.filter((file) => videoMimeType(file) === null).map(fileContextReference)`. This keeps the original video tile without recreating a standalone filename chip after undo and reload. Existing inline references in the saved text stay intact.
-
-## 3. Build & Load in T3 Code Desktop
+Start with a clean checkout of that T3 Code revision. Use its pinned Node and pnpm versions. From the root of this video-markup repository, substitute your checkout path below.
 
 ```bash
-cd /path/to/t3code/apps/web
-T3CODE_WEB_SOURCEMAP=0 VITE_RELEASE_CHANNEL=nightly vp build
+T3=/path/to/t3code
+./integrations/t3-code/install.sh --check "$T3"
+./integrations/t3-code/install.sh "$T3"
+cd "$T3"
+git status --short -- apps/web/src
+git diff -- apps/web/src
+pnpm install --frozen-lockfile
+cd apps/web
+T3CODE_WEB_SOURCEMAP=0 VITE_RELEASE_CHANNEL=nightly pnpm run build
 ```
 
-Then in T3 Code Desktop:
-1. Open **View → Use Custom Frontend…**
-2. Point it at your built `dist/` folder and click **Trust and Use**.
-3. To revert at any time: **View → Restore Bundled Frontend**.
+The preflight checks patch compatibility and file collisions without writing. The installer applies [host.patch](host.patch) and copies the [plugin modules](src/) to `apps/web/src/plugins/video-markup/`. The new files are untracked until you add them. You can rerun an identical installation. If your checkout has custom edits or an older plugin, save them and use a fresh checkout or merge the patch manually.
 
-You can toggle the plugin at runtime via DevTools `localStorage.setItem("t3-video-markup-enabled", "false")` (default `"true"`).
+Review the resulting code before loading it. In T3 Code Desktop, choose **View → Use Custom Frontend…**, select the built `apps/web/dist/` directory, and choose **Trust and Use**. To switch back, choose **View → Restore Bundled Frontend**. Switching back leaves your source checkout and local data in place.
+
+## Review a video
+
+| Action | How |
+| --- | --- |
+| Pause or play | Click the picture or press Space. |
+| Mark a region | Drag on the picture. Drag an existing box to move it or a handle to resize it. Shift-drag to draw freehand. |
+| Comment on multiple regions | Click a region or cycle through the numbers. Edit its note below the player. Enter resumes playback. |
+| Mark a clip | Shift-drag on the markup timeline. One clip uses three image slots for the start, middle and end. |
+| Review a moment | Click a timestamp in the composer or a marker on the timeline. |
+| Step through frames | Pause and press ← or →. Hold Shift for 0.25-second steps. Hold Alt/Option to move the selected frame mark with the playhead. |
+| Undo or redo | With the player active, use Ctrl/⌘ Z or Ctrl/⌘ Shift Z, or mouse Back/Forward if the device delivers these buttons. Text fields retain their own undo. |
+| Annotate in fullscreen | Use the player's fullscreen button or F. Esc exits fullscreen. |
+
+Try marking two regions on one frame, then undo twice. The first undo leaves the other region. The second removes the corresponding line, image and timestamp together. Your original video and unrelated draft text stay in place.
+
+## Drafts and sending
+
+- Marks are grouped by video. The draft keeps short lines. When sending, the plugin adds percentage coordinates to matching lines, or identifies the three clip frames. Keep each `[@ time]` or `[filename @ time]` prefix intact for this to work.
+- Wait for the PNGs to finish before sending. If an attachment fails, use **Retry** or remove that mark. The usual T3 Code attachment limits apply.
+- The plugin stores editable marks and captured frames locally in IndexedDB, scoped to the draft and video. Keep the original video available to jump back. Undo history stays in memory. If local storage fails, a warning indicates the marks may no longer be editable after a reload.
+- Frame stepping uses a supported video index where available and estimates cadence otherwise. Some cross-origin videos can play but block frame capture.
+
+## Host integration
+
+[host.patch](host.patch) wires the player into Markdown and expanded previews, carries the playback position and draft attachment ID, and preserves the video tile after undo and reload. It also connects the composer review row, storage fallback and send checks. The plugin uses T3 Code's existing styles and dependencies. Upstream code is covered by the [T3 Code license](T3-CODE-LICENSE).
+
+To turn off player gestures, set `localStorage.setItem("t3-video-markup-enabled", "false")` in the frontend's DevTools and reload. Remove that key and reload to enable them again. This switch leaves the draft and send hooks installed.
+
+### Test the installed integration
+
+For a development checkout, copy the [browser tests](tests/) alongside the installed plugin modules. Run these commands from the plugin repository with the same `T3` as above and Chromium available to Playwright.
+
+```bash
+cp -n integrations/t3-code/tests/*.ts* "$T3/apps/web/src/plugins/video-markup/"
+(cd "$T3/apps/web" && pnpm exec vp test run src/plugins/video-markup/)
+```

@@ -708,3 +708,72 @@ body {
   color: var(--text);
   margin-bottom: 2px;
 }
+
+.vm-gesture:focus,
+.vm-root:focus { outline: none; }
+.vm-track { touch-action: none; cursor: pointer; }
+.vm-controls { position: relative; z-index: 25; }
+.vm-interval {
+  position: absolute;
+  background: rgb(255 59 48 / 65%);
+  height: 10px;
+  pointer-events: none;
+  border-radius: 5px;
+}
+.vm-preview {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  width: 132px;
+  max-width: 100%;
+  z-index: 4;
+  padding: 6px;
+  background: #18181b;
+  color: white;
+  box-shadow: 0 5px 22px #0006;
+  border-radius: 8px;
+  pointer-events: none;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.vm-preview img { width: 100%; max-height: 88px; object-fit: contain; display: block; }
+.vm-preview span { display: block; margin: 4px 0; font-variant-numeric: tabular-nums; }
+.vm-number { color: #ff5047; font-weight: 600; }
+.vm-retry { color: #ed534f; background: transparent; border: none; cursor: pointer; }
+.vm-row { flex-wrap: wrap; }
+.vm-note-input { min-width: 80px; }
+.vm-chips { max-height: 60px; overflow: auto; }
+.vm-status { margin-left: auto; }
+.demo-card { min-width: 0; }
+.demo-caption { font-size: 12px; color: var(--muted); }
+.draft-summary { display: grid; gap: 8px; font-size: 13px; }
+.draft-row { display: flex; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.draft-jump {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  padding: 0;
+  min-width: 0;
+  align-items: start;
+  text-align: left;
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.draft-jump:hover .vm-timecode { color: var(--text); }
+.draft-textarea { min-height: 74px; }
+.draft-payload { font: 12px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.draft-thumbs { justify-content: end; max-width: 50%; gap: 3px; }
+.draft-thumb { width: 72px; height: 48px; }
+.draft-thumb:has(~ .draft-thumb), .draft-thumb ~ .draft-thumb { width: 48px; height: 38px; }
+@media (max-width: 540px) {
+  .vm-controls { gap: 3px; padding: 4px; }
+  .vm-note-input { order: 3; min-width: 100%; }
+  .vm-switch-btn { width: 16px; }
+  .vm-row { gap: 4px; }
+  .vm-status { font-size: 10px; }
+  .draft-thumb-remove { opacity: 1; }
+}

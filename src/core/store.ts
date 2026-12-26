@@ -8,13 +8,15 @@ import type {
   VideoMarkupMark,
 } from "./types.js";
 
-export const MARK_TIME_MERGE_WINDOW_SEC = 0.2;
+export const MARK_TIME_MERGE_WINDOW_SEC = 0.0005;
 const EMPTY_MARKS: ReadonlyArray<VideoMarkupMark> = [];
 
 interface VideoBucket {
   readonly videoKey: string;
   readonly mediaName: string;
-  readonly marks: ReadonlyArray<VideoMarkupMark>;
+  marks: ReadonlyArray<VideoMarkupMark>;
+  past: Change[];
+  future: Change[];
   lastPromptBlock: string;
 }
 
@@ -44,6 +46,15 @@ export function findMarkNearTime(
   return best;
 }
 
+export function formatMarkNote(mark: Pick<VideoMarkupMark, "note" | "strokes">): string {
+  const notes = mark.strokes.map((stroke, i) => {
+    const note = stroke.note?.trim();
+    if (!note) return "";
+    return mark.strokes.length > 1 ? `#${i + 1} ${note}` : note;
+  });
+  return [mark.note.trim(), ...notes].filter(Boolean).join(" · ");
+}
+
 export function formatMarkPromptLine(
   mediaName: string,
   mark: Pick<VideoMarkupMark, "timecode" | "strokes" | "note">,
@@ -52,7 +63,7 @@ export function formatMarkPromptLine(
 ): string {
   const resolvedLocale = inferLocale(emptyLabel, locale);
   const coords = formatStrokesCoords(mark.strokes, resolvedLocale);
-  const noteText = mark.note.trim() || emptyLabel;
+  const noteText = formatMarkNote(mark) || (mark.strokes.length ? emptyLabel : resolvedLocale === "zh" ? "起点、中间、终点" : "Start, middle, end");
   return coords
     ? `[${mediaName} @ ${mark.timecode}] ${coords} ${noteText}`
     : `[${mediaName} @ ${mark.timecode}] ${noteText}`;
@@ -154,10 +165,34 @@ export function replacePromptBlock(
   return existingPrompt.trim() ? `${existingPrompt.trimEnd()}\n\n${nextBlock}` : nextBlock;
 }
 
+function markId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `vmark-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+interface Change {
+  before: VideoMarkupMark | null;
+  after: VideoMarkupMark | null;
+}
+
+interface MarkContext {
+  readonly videoKey: string;
+  readonly adapter?: DraftSyncAdapter | undefined;
+  readonly emptyLabel?: string | undefined;
+  readonly locale?: "zh" | "en" | undefined;
+}
+
+export function markImageIds(mark: VideoMarkupMark): string[] {
+  const id = mark.imageId;
+  return mark.range ? [id, id + "-middle", id + "-end"] : [id];
+}
+
 export class VideoMarkupStore {
   private readonly buckets = new Map<string, VideoBucket>();
+  private readonly resets = new Set<(videoKey?: string) => void>();
+  private readonly jumps = new Set<(videoKey: string, markId: string) => void>();
   private readonly listeners = new Set<() => void>();
-  private readonly syncSeqByMarkId = new Map<string, number>();
+  private readonly generations = new Map<string, symbol>();
+  private readonly uploads = new Map<string, Promise<void>>();
   private readonly syncedImageIds = new Set<string>();
   private readonly renderFrame: typeof renderMarkedFramePng;
 
@@ -167,10 +202,22 @@ export class VideoMarkupStore {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   };
+
+  onReset(listener: (videoKey?: string) => void) {
+    this.resets.add(listener);
+    return () => { this.resets.delete(listener); };
+  }
+
+  onJump(listener: (videoKey: string, markId: string) => void) {
+    this.jumps.add(listener);
+    return () => { this.jumps.delete(listener); };
+  }
+
+  jumpToMark(videoKey: string, markId: string) {
+    for (const jump of this.jumps) jump(videoKey, markId);
+  }
 
   private emit(): void {
     for (const listener of this.listeners) listener();
@@ -180,10 +227,7 @@ export class VideoMarkupStore {
     const existing = this.buckets.get(videoKey);
     if (existing) return existing;
     const created: VideoBucket = {
-      videoKey,
-      mediaName,
-      marks: EMPTY_MARKS,
-      lastPromptBlock: "",
+      videoKey, mediaName, marks: EMPTY_MARKS, lastPromptBlock: "", past: [], future: [],
     };
     this.buckets.set(videoKey, created);
     return created;
@@ -197,374 +241,261 @@ export class VideoMarkupStore {
     return this.syncedImageIds.has(imageId);
   }
 
-  private syncPromptForMark(
-    bucket: VideoBucket,
-    lineUpdate: PromptLineSyncUpdate,
-    adapter?: DraftSyncAdapter,
-    emptyLabel?: string,
-    locale?: "zh" | "en",
-  ): void {
-    const nextBlock = formatMarksPromptBlock(bucket.mediaName, bucket.marks, emptyLabel, locale);
-    const prevBlock = bucket.lastPromptBlock;
-    bucket.lastPromptBlock = nextBlock;
-    if (!adapter) return;
-    if (adapter.onSyncPromptLine) {
-      if (lineUpdate.prevLine !== lineUpdate.nextLine) {
-        adapter.onSyncPromptLine(lineUpdate);
+  private changeState(bucket: VideoBucket, id: string, syncState: NonNullable<VideoMarkupMark["syncState"]>) {
+    bucket.marks = bucket.marks.map(m => m.id === id ? { ...m, syncState } : m);
+    this.emit();
+  }
+
+  private async syncImage(bucket: VideoBucket, mark: VideoMarkupMark, adapter: DraftSyncAdapter) {
+    const token = Symbol();
+    this.generations.set(mark.id, token);
+    const current = () => this.generations.get(mark.id) === token;
+    const ids = markImageIds(mark);
+    const frames = mark.range
+      ? [mark.baseFrame, mark.range.middleFrame, mark.range.endFrame]
+      : [mark.baseFrame];
+    try {
+      for (const [i, baseFrame] of frames.entries()) {
+        const id = ids[i]!;
+        const file = await this.renderFrame(bucket.mediaName, {
+          strokes: mark.strokes, baseFrame,
+          timecode: mark.range ? baseFrame.timecode : mark.timecode,
+        });
+        if (!current()) return;
+        if (!file) throw new Error("Frame encoding failed");
+        const pending = this.uploads.get(id);
+        if (pending) await pending.catch(() => {});
+        if (!current()) return;
+        const result = adapter.onUpsertImage(id, file, mark);
+        if (result instanceof Promise || (result && typeof (result as PromiseLike<unknown>).then === "function")) {
+          const upload = Promise.resolve(result).then(accepted => {
+            if (accepted === false) throw new Error("Attachment rejected");
+          });
+          this.uploads.set(id, upload);
+          try {
+            await upload;
+          } finally {
+            this.uploads.delete(id);
+            if (!this.generations.has(mark.id)) adapter.onRemoveImage(id);
+          }
+        } else if (result === false) throw new Error("Attachment rejected");
+        if (!current()) return;
+        this.syncedImageIds.add(id);
       }
-      return;
-    }
-    if (adapter.onSyncPromptBlock && nextBlock !== prevBlock) {
-      adapter.onSyncPromptBlock(nextBlock, prevBlock);
+      this.changeState(bucket, mark.id, "synced");
+    } catch {
+      if (current()) this.changeState(bucket, mark.id, "failed");
     }
   }
 
-  private async syncImage(
-    bucket: VideoBucket,
-    mark: VideoMarkupMark,
-    adapter?: DraftSyncAdapter,
-  ): Promise<void> {
-    if (!adapter) return;
-    const seq = (this.syncSeqByMarkId.get(mark.id) ?? 0) + 1;
-    this.syncSeqByMarkId.set(mark.id, seq);
-    const file = await this.renderFrame(bucket.mediaName, mark);
-    if (!file) return;
-    if (this.syncSeqByMarkId.get(mark.id) !== seq) return;
-    const latest = this.buckets.get(bucket.videoKey);
-    if (!latest?.marks.some((m) => m.id === mark.id)) return;
-    adapter.onUpsertImage(mark.imageId, file, mark);
-    this.syncedImageIds.add(mark.imageId);
+  retrySync(input: MarkContext) {
+    const bucket = this.buckets.get(input.videoKey);
+    if (!bucket || !input.adapter) return;
+    for (const mark of bucket.marks) {
+      if (mark.syncState !== "failed") continue;
+      this.changeState(bucket, mark.id, "pending");
+      void this.syncImage(bucket, mark, input.adapter);
+    }
   }
 
-  addStroke(input: {
-    readonly videoKey: string;
-    readonly mediaName: string;
-    readonly time: number;
-    readonly stroke: FreehandStroke;
-    readonly baseFrame: CapturedVideoFrame;
-    readonly adapter?: DraftSyncAdapter | undefined;
-    readonly emptyLabel?: string | undefined;
-    readonly locale?: "zh" | "en" | undefined;
+  private change(
+    bucket: VideoBucket, context: MarkContext, before: VideoMarkupMark | null,
+    candidate: VideoMarkupMark | null, action: "commit" | "history" | "note" | "external" = "commit",
+  ) {
+    const { adapter, locale, emptyLabel } = context;
+    const lastPromptLine = candidate
+      ? formatMarkPromptLine(bucket.mediaName, candidate, emptyLabel, locale) : null;
+    const syncState = action === "note" ? before!.syncState! : adapter ? "pending" : "local";
+    const after: VideoMarkupMark | null = candidate
+      ? { ...candidate, updatedAt: Date.now(), lastPromptLine: lastPromptLine!, syncState } : null;
+    const id = (after ?? before)!.id;
+    if (action === "commit") {
+      bucket.past.push({ before, after });
+      if (bucket.past.length > 40) bucket.past.splice(0, bucket.past.length - 40);
+      bucket.future = [];
+    } else if (action === "external") {
+      bucket.past = bucket.past.filter(step => (step.after ?? step.before)?.id !== id);
+      bucket.future = [];
+    }
+    const kept = bucket.marks.filter(m => m.id !== id);
+    if (after) kept.push(after);
+    bucket.marks = kept.sort((a, b) => a.time - b.time);
+    if (!after && before) {
+      this.generations.delete(id);
+      for (const imageId of markImageIds(before)) {
+        this.syncedImageIds.delete(imageId);
+        adapter?.onRemoveImage(imageId);
+      }
+    }
+    if (adapter?.onSyncPromptLine) {
+      if (before?.lastPromptLine !== lastPromptLine) adapter.onSyncPromptLine({
+        prevLine: before?.lastPromptLine ?? null,
+        prevPrefix: before ? `[${bucket.mediaName} @ ${before.timecode}]` : null,
+        nextLine: lastPromptLine,
+        mediaName: bucket.mediaName,
+      });
+    } else if (adapter?.onSyncPromptBlock) {
+      const block = formatMarksPromptBlock(bucket.mediaName, bucket.marks, emptyLabel, locale);
+      if (block !== bucket.lastPromptBlock) adapter.onSyncPromptBlock(block, bucket.lastPromptBlock);
+      bucket.lastPromptBlock = block;
+    }
+    if (after && adapter && action !== "note") void this.syncImage(bucket, after, adapter);
+    this.emit();
+    return after;
+  }
+
+  addStroke(input: MarkContext & {
+    mediaName: string; time: number; stroke: FreehandStroke; baseFrame: CapturedVideoFrame;
   }): VideoMarkupMark {
     const bucket = this.ensureBucket(input.videoKey, input.mediaName);
-    const existing = findMarkNearTime(bucket.marks, input.time);
-    const now = Date.now();
-    let updated: VideoMarkupMark;
-    let nextMarks: ReadonlyArray<VideoMarkupMark>;
-    let prevLine: string | null = null;
-    let prevPrefix: string | null = null;
-
-    if (existing) {
-      prevLine = existing.lastPromptLine ?? null;
-      prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
-      const candidate: VideoMarkupMark = {
-        ...existing,
-        strokes: [...existing.strokes, input.stroke],
-        updatedAt: now,
-      };
-      const nextLine = formatMarkPromptLine(bucket.mediaName, candidate, input.emptyLabel, input.locale);
-      updated = { ...candidate, lastPromptLine: nextLine };
-      nextMarks = bucket.marks.map((m) => (m.id === existing.id ? updated : m));
-    } else {
-      const id = `vmark-${now}-${Math.random().toString(36).slice(2, 6)}`;
-      const candidate: VideoMarkupMark = {
-        id,
-        imageId: `markup-${id}`,
-        time: input.time,
-        timecode: formatTimecode(input.time),
-        strokes: [input.stroke],
-        note: "",
-        baseFrame: input.baseFrame,
-        updatedAt: now,
-      };
-      const nextLine = formatMarkPromptLine(bucket.mediaName, candidate, input.emptyLabel, input.locale);
-      updated = { ...candidate, lastPromptLine: nextLine };
-      nextMarks = [...bucket.marks, updated].sort((a, b) => a.time - b.time);
-    }
-
-    const nextBucket: VideoBucket = { ...bucket, marks: nextMarks };
-    this.buckets.set(input.videoKey, nextBucket);
-    this.syncPromptForMark(
-      nextBucket,
-      {
-        prevLine,
-        prevPrefix,
-        nextLine: updated.lastPromptLine ?? null,
-        mediaName: nextBucket.mediaName,
-      },
-      input.adapter,
-      input.emptyLabel,
-      input.locale,
-    );
-    this.emit();
-    void this.syncImage(nextBucket, updated, input.adapter);
-    return updated;
-  }
-
-  setNote(input: {
-    readonly videoKey: string;
-    readonly markId: string;
-    readonly note: string;
-    readonly adapter?: DraftSyncAdapter | undefined;
-    readonly emptyLabel?: string | undefined;
-    readonly locale?: "zh" | "en" | undefined;
-  }): void {
-    const bucket = this.buckets.get(input.videoKey);
-    if (!bucket) return;
-    const existing = bucket.marks.find((m) => m.id === input.markId);
-    if (!existing) return;
-    const prevLine = existing.lastPromptLine ?? null;
-    const prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
-    const candidate: VideoMarkupMark = { ...existing, note: input.note, updatedAt: Date.now() };
-    const nextLine = formatMarkPromptLine(bucket.mediaName, candidate, input.emptyLabel, input.locale);
-    const updated: VideoMarkupMark = { ...candidate, lastPromptLine: nextLine };
-    const nextMarks = bucket.marks.map((m) => (m.id === input.markId ? updated : m));
-    const nextBucket: VideoBucket = { ...bucket, marks: nextMarks };
-    this.buckets.set(input.videoKey, nextBucket);
-    this.syncPromptForMark(
-      nextBucket,
-      {
-        prevLine,
-        prevPrefix,
-        nextLine,
-        mediaName: nextBucket.mediaName,
-      },
-      input.adapter,
-      input.emptyLabel,
-      input.locale,
-    );
-    this.emit();
-  }
-
-  nudgeFrame(input: {
-    readonly videoKey: string;
-    readonly markId: string;
-    readonly time: number;
-    readonly baseFrame: CapturedVideoFrame;
-    readonly adapter?: DraftSyncAdapter | undefined;
-    readonly emptyLabel?: string | undefined;
-    readonly locale?: "zh" | "en" | undefined;
-  }): void {
-    const bucket = this.buckets.get(input.videoKey);
-    if (!bucket) return;
-    const existing = bucket.marks.find((m) => m.id === input.markId);
-    if (!existing) return;
-    const prevLine = existing.lastPromptLine ?? null;
-    const prevPrefix = `[${bucket.mediaName} @ ${existing.timecode}]`;
-    const candidate: VideoMarkupMark = {
-      ...existing,
-      time: input.time,
-      timecode: formatTimecode(input.time),
-      baseFrame: input.baseFrame,
-      updatedAt: Date.now(),
+    const existing = findMarkNearTime(bucket.marks.filter(m => !m.range), input.time);
+    const id = existing?.id ?? markId();
+    const base = existing ?? {
+      id, imageId: `markup-${id}`, time: input.time, timecode: formatTimecode(input.time),
+      strokes: [], note: "", baseFrame: input.baseFrame, updatedAt: Date.now(),
     };
-    const nextLine = formatMarkPromptLine(bucket.mediaName, candidate, input.emptyLabel, input.locale);
-    const updated: VideoMarkupMark = { ...candidate, lastPromptLine: nextLine };
-    const nextMarks = bucket.marks
-      .map((m) => (m.id === input.markId ? updated : m))
-      .sort((a, b) => a.time - b.time);
-    const nextBucket: VideoBucket = { ...bucket, marks: nextMarks };
-    this.buckets.set(input.videoKey, nextBucket);
-    this.syncPromptForMark(
-      nextBucket,
-      {
-        prevLine,
-        prevPrefix,
-        nextLine,
-        mediaName: nextBucket.mediaName,
-      },
-      input.adapter,
-      input.emptyLabel,
-      input.locale,
-    );
-    this.emit();
-    void this.syncImage(nextBucket, updated, input.adapter);
+    return this.change(bucket, input, existing, { ...base, strokes: [...base.strokes, input.stroke] })!;
   }
 
-  removeMark(input: {
-    readonly videoKey: string;
-    readonly markId: string;
-    readonly adapter?: DraftSyncAdapter | undefined;
-    readonly emptyLabel?: string | undefined;
-    readonly locale?: "zh" | "en" | undefined;
-  }): void {
-    const bucket = this.buckets.get(input.videoKey);
-    if (!bucket) return;
-    const target = bucket.marks.find((m) => m.id === input.markId);
-    if (!target) return;
-    const nextMarks = bucket.marks.filter((m) => m.id !== input.markId);
-    const nextBucket: VideoBucket = { ...bucket, marks: nextMarks };
-    this.buckets.set(input.videoKey, nextBucket);
-    this.syncedImageIds.delete(target.imageId);
-    this.syncSeqByMarkId.delete(target.id);
-    input.adapter?.onRemoveImage(target.imageId);
-    this.syncPromptForMark(
-      nextBucket,
-      {
-        prevLine: target.lastPromptLine ?? null,
-        prevPrefix: `[${bucket.mediaName} @ ${target.timecode}]`,
-        nextLine: null,
-        mediaName: nextBucket.mediaName,
-      },
-      input.adapter,
-      input.emptyLabel,
-      input.locale,
-    );
-    this.emit();
+  addRange(input: MarkContext & {
+    mediaName: string; start: number; end: number;
+    frames: readonly [CapturedVideoFrame, CapturedVideoFrame, CapturedVideoFrame];
+  }): VideoMarkupMark {
+    const bucket = this.ensureBucket(input.videoKey, input.mediaName);
+    const timecode = `${formatTimecode(input.start)}–${formatTimecode(input.end)}`;
+    const existing = bucket.marks.find(m => m.timecode === timecode);
+    if (existing) return existing;
+    const id = markId();
+    const [baseFrame, middleFrame, endFrame] = input.frames;
+    return this.change(bucket, input, null, {
+      id, imageId: `markup-${id}`, time: input.start, timecode, strokes: [], note: "", baseFrame,
+      range: { end: input.end, middleFrame, endFrame }, updatedAt: Date.now(),
+    })!;
   }
 
-  undoLastStroke(input: {
-    readonly videoKey: string;
-    readonly preferredMarkId?: string | null | undefined;
-    readonly adapter?: DraftSyncAdapter | undefined;
-    readonly emptyLabel?: string | undefined;
-    readonly locale?: "zh" | "en" | undefined;
-  }): { readonly undoneTimecode: string; readonly removedMark: boolean } | null {
+  setNote(input: MarkContext & { markId: string; note: string; strokeId?: string | undefined }) {
     const bucket = this.buckets.get(input.videoKey);
-    if (!bucket || bucket.marks.length === 0) return null;
-    const target =
-      (input.preferredMarkId
-        ? bucket.marks.find((m) => m.id === input.preferredMarkId)
-        : undefined) ??
-      [...bucket.marks].sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (!target) return null;
+    const mark = bucket?.marks.find(m => m.id === input.markId);
+    if (!bucket || !mark) return;
+    const updated = input.strokeId
+      ? { ...mark, strokes: mark.strokes.map(s => s.id === input.strokeId ? { ...s, note: input.note } : s) }
+      : { ...mark, note: input.note };
+    this.change(bucket, input, mark, updated, "note");
+  }
 
-    if (target.strokes.length <= 1) {
-      this.removeMark({
-        videoKey: input.videoKey,
-        markId: target.id,
-        adapter: input.adapter,
-        emptyLabel: input.emptyLabel,
-        locale: input.locale,
-      });
-      return { undoneTimecode: target.timecode, removedMark: true };
+  updateStroke(input: MarkContext & { markId: string; stroke: FreehandStroke }) {
+    const bucket = this.buckets.get(input.videoKey);
+    const mark = bucket?.marks.find(m => m.id === input.markId);
+    if (!bucket || !mark) return;
+    this.change(bucket, input, mark, {
+      ...mark, strokes: mark.strokes.map(s => s.id === input.stroke.id ? input.stroke : s),
+    });
+  }
+
+  nudgeFrame(input: MarkContext & { markId: string; time: number; baseFrame: CapturedVideoFrame }) {
+    const bucket = this.buckets.get(input.videoKey);
+    const mark = bucket?.marks.find(m => m.id === input.markId);
+    if (!bucket || !mark || mark.range || findMarkNearTime(bucket.marks.filter(m => !m.range), input.time)) return;
+    this.change(bucket, input, mark, {
+      ...mark, time: input.time, timecode: formatTimecode(input.time), baseFrame: input.baseFrame,
+    });
+  }
+
+  removeMark(input: MarkContext & { markId: string }) {
+    const bucket = this.buckets.get(input.videoKey);
+    const target = bucket?.marks.find(m => m.id === input.markId);
+    if (target && bucket) this.change(bucket, input, target, null);
+  }
+
+  private history(input: MarkContext & { preferredMarkId?: string | null | undefined }, redo: boolean) {
+    const bucket = this.buckets.get(input.videoKey);
+    if (!bucket) return null;
+    const from = redo ? bucket.future : bucket.past;
+    const to = redo ? bucket.past : bucket.future;
+    let index = from.length - 1;
+    if (input.preferredMarkId) {
+      for (let i = index; i >= 0; i--) {
+        const step = from[i]!;
+        if ((step.after ?? step.before)?.id === input.preferredMarkId) {
+          index = i;
+          break;
+        }
+      }
     }
-
-    const prevLine = target.lastPromptLine ?? null;
-    const prevPrefix = `[${bucket.mediaName} @ ${target.timecode}]`;
-    const candidate: VideoMarkupMark = {
+    const step = from.splice(index, 1)[0];
+    if (!step) return null;
+    const target = redo ? step.after : step.before;
+    const prior = (step.after ?? step.before)!;
+    const current = bucket.marks.find(m => m.id === prior.id) ?? null;
+    const updated = target && current ? {
       ...target,
-      strokes: target.strokes.slice(0, -1),
-      updatedAt: Date.now(),
-    };
-    const nextLine = formatMarkPromptLine(bucket.mediaName, candidate, input.emptyLabel, input.locale);
-    const updated: VideoMarkupMark = { ...candidate, lastPromptLine: nextLine };
-    const nextMarks = bucket.marks.map((m) => (m.id === target.id ? updated : m));
-    const nextBucket: VideoBucket = { ...bucket, marks: nextMarks };
-    this.buckets.set(input.videoKey, nextBucket);
-    this.syncPromptForMark(
-      nextBucket,
-      {
-        prevLine,
-        prevPrefix,
-        nextLine,
-        mediaName: nextBucket.mediaName,
-      },
-      input.adapter,
-      input.emptyLabel,
-      input.locale,
-    );
-    this.emit();
-    void this.syncImage(nextBucket, updated, input.adapter);
-    return { undoneTimecode: target.timecode, removedMark: false };
+      note: current.note,
+      strokes: target.strokes.map(s => {
+        const match = current.strokes.find(t => t.id === s.id);
+        return match?.note !== undefined ? { ...s, note: match.note } : s;
+      }),
+    } : target;
+    to.push(redo ? { before: current, after: updated } : { before: updated, after: current });
+    this.change(bucket, input, current, updated, "history");
+    return { undoneTimecode: prior.timecode, removedMark: updated === null };
   }
 
-  /**
-   * Bidirectional draft sync: removes marks whose rendered PNGs were previously synced
-   * to the external composer draft (`syncedImageIds`) and have since been removed externally.
-   */
+  undoLastStroke(input: MarkContext & { preferredMarkId?: string | null | undefined }) {
+    return this.history(input, false);
+  }
+
+  redo(input: MarkContext) {
+    return this.history(input, true);
+  }
+
   reconcileExternalImages(
-    videoKey: string,
-    presentImageIds: ReadonlySet<string>,
-    adapter?: DraftSyncAdapter,
-    emptyLabel?: string,
-    locale?: "zh" | "en",
+    videoKey: string, presentImageIds: ReadonlySet<string>, adapter?: DraftSyncAdapter,
+    emptyLabel?: string, locale?: "zh" | "en",
   ): ReadonlyArray<VideoMarkupMark> {
     const bucket = this.buckets.get(videoKey);
-    if (!bucket || bucket.marks.length === 0) return EMPTY_MARKS;
-
-    const removed: VideoMarkupMark[] = [];
-    const remaining: VideoMarkupMark[] = [];
-    for (const mark of bucket.marks) {
-      if (this.syncedImageIds.has(mark.imageId) && !presentImageIds.has(mark.imageId)) {
-        removed.push(mark);
-        this.syncedImageIds.delete(mark.imageId);
-        this.syncSeqByMarkId.delete(mark.id);
-      } else {
-        remaining.push(mark);
-      }
+    if (!bucket) return EMPTY_MARKS;
+    const removed = bucket.marks.filter(m =>
+      markImageIds(m).some(id => this.syncedImageIds.has(id) && !presentImageIds.has(id)));
+    for (const mark of removed) {
+      this.change(bucket, { videoKey, adapter, emptyLabel, locale }, mark, null, "external");
     }
-    if (removed.length === 0) return EMPTY_MARKS;
-
-    const nextBucket: VideoBucket = { ...bucket, marks: remaining };
-    this.buckets.set(videoKey, nextBucket);
-    const prevBlock = nextBucket.lastPromptBlock;
-    const nextBlock = formatMarksPromptBlock(nextBucket.mediaName, remaining, emptyLabel, locale);
-    nextBucket.lastPromptBlock = nextBlock;
-
-    if (adapter?.onSyncPromptLine) {
-      for (const mark of removed) {
-        adapter.onSyncPromptLine({
-          prevLine: mark.lastPromptLine ?? null,
-          prevPrefix: `[${nextBucket.mediaName} @ ${mark.timecode}]`,
-          nextLine: null,
-          mediaName: nextBucket.mediaName,
-        });
-      }
-    } else if (adapter?.onSyncPromptBlock && nextBlock !== prevBlock) {
-      adapter.onSyncPromptBlock(nextBlock, prevBlock);
-    }
-
-    this.emit();
     return removed;
   }
 
-  /**
-   * Resets all marks for a single video (e.g. after sending or clearing the composer draft).
-   * If `adapter` is provided, also removes synced images and prompt lines via the adapter.
-   */
-  clearVideo(
-    videoKey: string,
-    adapter?: DraftSyncAdapter,
-    emptyLabel?: string,
-    locale?: "zh" | "en",
-  ): void {
+  restore(input: MarkContext & { mediaName: string; marks: readonly VideoMarkupMark[] }) {
+    const bucket = this.ensureBucket(input.videoKey, input.mediaName);
+    if (bucket.marks.length) return;
+    for (const mark of input.marks) {
+      if (mark.range) {
+        this.change(bucket, input, null, mark);
+        continue;
+      }
+      let previous: VideoMarkupMark | null = null;
+      for (let i = Math.max(1, mark.strokes.length - 39); i < mark.strokes.length; i++) {
+        const partial = { ...mark, strokes: mark.strokes.slice(0, i) };
+        bucket.past.push({ before: previous, after: partial });
+        previous = partial;
+      }
+      this.change(bucket, input, null, mark);
+      bucket.past[bucket.past.length - 1]!.before = previous;
+    }
+  }
+
+  clearVideo(videoKey: string, adapter?: DraftSyncAdapter, emptyLabel?: string, locale?: "zh" | "en") {
+    for (const reset of this.resets) reset(videoKey);
     const bucket = this.buckets.get(videoKey);
     if (!bucket) return;
-    const removed = bucket.marks;
-    const prevBlock = bucket.lastPromptBlock;
-    for (const mark of removed) {
-      this.syncedImageIds.delete(mark.imageId);
-      this.syncSeqByMarkId.delete(mark.id);
+    for (const mark of bucket.marks) {
+      this.change(bucket, { videoKey, adapter, emptyLabel, locale }, mark, null, "external");
     }
     this.buckets.delete(videoKey);
-
-    if (adapter && removed.length > 0) {
-      for (const mark of removed) {
-        adapter.onRemoveImage(mark.imageId);
-      }
-      if (adapter.onSyncPromptLine) {
-        for (const mark of removed) {
-          adapter.onSyncPromptLine({
-            prevLine: mark.lastPromptLine ?? null,
-            prevPrefix: `[${bucket.mediaName} @ ${mark.timecode}]`,
-            nextLine: null,
-            mediaName: bucket.mediaName,
-          });
-        }
-      } else if (adapter.onSyncPromptBlock) {
-        const nextBlock = formatMarksPromptBlock(bucket.mediaName, EMPTY_MARKS, emptyLabel, locale);
-        if (nextBlock !== prevBlock) {
-          adapter.onSyncPromptBlock(nextBlock, prevBlock);
-        }
-      }
-    }
     this.emit();
   }
 
   clear(): void {
+    for (const reset of this.resets) reset();
     this.buckets.clear();
-    this.syncSeqByMarkId.clear();
+    this.generations.clear();
     this.syncedImageIds.clear();
     this.emit();
   }

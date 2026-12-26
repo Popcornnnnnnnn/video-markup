@@ -1,11 +1,20 @@
+export function isVideoMarkupEnabled(): boolean {
+  try {
+    return localStorage.getItem("t3-video-markup-enabled") !== "false";
+  } catch {
+    return true;
+  }
+}
+
 export interface CapturedMediaFrame {
   readonly dataUrl: string;
   readonly width: number;
   readonly height: number;
-  readonly timecode: string;
+  readonly timecode: string | null;
 }
 
 export interface PendingVideoOpenIntent {
+  readonly initialMarkId?: string;
   readonly initialTime?: number | null;
 }
 
@@ -23,15 +32,20 @@ export function getPendingVideoOpenIntent(
 
 export function formatTimecode(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return "00:00.00s";
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const ticks = Math.round(seconds * 100);
+  const mins = Math.floor(ticks / 6000);
+  const secs = (ticks % 6000) / 100;
   return `${String(mins).padStart(2, "0")}:${secs.toFixed(2).padStart(5, "0")}s`;
 }
 
 export function captureMediaFrame(container: HTMLElement | null): CapturedMediaFrame | null {
   if (!container) return null;
   const video = container.querySelector<HTMLVideoElement>("video");
-  if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return null;
+  return video ? readFrame(video) : null;
+}
+
+function readFrame(video: HTMLVideoElement): CapturedMediaFrame | null {
+  if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
@@ -50,61 +64,43 @@ export function captureMediaFrame(container: HTMLElement | null): CapturedMediaF
   }
 }
 
-async function blobToVideoFrame(blob: Blob, targetTime: number): Promise<CapturedMediaFrame | null> {
+function waitForFrame(video: HTMLVideoElement, event: "loadeddata" | "seeked"): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      video.removeEventListener(event, done);
+      video.removeEventListener("error", fail);
+    };
+    const done = () => {
+      cleanup();
+      resolve();
+    };
+    const fail = () => {
+      cleanup();
+      reject(new Error("Frame unavailable"));
+    };
+    const timer = setTimeout(fail, 8000);
+    video.addEventListener(event, done);
+    video.addEventListener("error", fail);
+  });
+}
+
+async function blobToVideoFrame(blob: Blob, time: number): Promise<CapturedMediaFrame | null> {
   const objectUrl = URL.createObjectURL(blob);
   const probe = document.createElement("video");
   probe.muted = true;
   probe.playsInline = true;
   probe.preload = "auto";
-  probe.src = objectUrl;
   try {
-    await new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        probe.removeEventListener("loadeddata", onLoaded);
-        probe.removeEventListener("error", onErr);
-      };
-      const onLoaded = () => {
-        cleanup();
-        resolve();
-      };
-      const onErr = () => {
-        cleanup();
-        reject(new Error("Video decode failed"));
-      };
-      probe.addEventListener("loadeddata", onLoaded);
-      probe.addEventListener("error", onErr);
-    });
-    if (Number.isFinite(targetTime) && targetTime > 0) {
-      const clamped =
-        Number.isFinite(probe.duration) && probe.duration > 0
-          ? Math.min(targetTime, Math.max(0, probe.duration - 0.05))
-          : targetTime;
-      if (Math.abs(probe.currentTime - clamped) > 0.02) {
-        await new Promise<void>((resolve) => {
-          const onSeeked = () => {
-            probe.removeEventListener("seeked", onSeeked);
-            resolve();
-          };
-          probe.addEventListener("seeked", onSeeked);
-          probe.currentTime = clamped;
-        });
-      }
+    probe.src = objectUrl;
+    await waitForFrame(probe, "loadeddata");
+    if (Number.isFinite(time) && time > 0) {
+      probe.currentTime = Number.isFinite(probe.duration)
+        ? Math.min(time, Math.max(0, probe.duration - 0.0001))
+        : time;
+      if (probe.seeking) await waitForFrame(probe, "seeked");
     }
-    if (probe.videoWidth <= 0 || probe.videoHeight <= 0) return null;
-    const canvas = document.createElement("canvas");
-    canvas.width = probe.videoWidth;
-    canvas.height = probe.videoHeight;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(probe, 0, 0, canvas.width, canvas.height);
-    return {
-      dataUrl: canvas.toDataURL("image/png"),
-      width: canvas.width,
-      height: canvas.height,
-      timecode: formatTimecode(targetTime),
-    };
-  } catch {
-    return null;
+    return readFrame(probe);
   } finally {
     probe.removeAttribute("src");
     probe.load();
@@ -116,8 +112,6 @@ export async function captureMediaFrameAsync(
   container: HTMLElement | null,
   options?: { readonly readFile?: (() => Promise<File>) | undefined },
 ): Promise<CapturedMediaFrame | null> {
-  const sync = captureMediaFrame(container);
-  if (sync) return sync;
   if (!container) return null;
   const video = container.querySelector<HTMLVideoElement>("video");
   if (!video) return null;
@@ -127,7 +121,7 @@ export async function captureMediaFrameAsync(
     const blob = options?.readFile
       ? await options.readFile()
       : src
-        ? await fetch(src, { mode: "cors" }).then((res) => {
+        ? await fetch(src, { mode: "cors", signal: AbortSignal.timeout(15000) }).then((res) => {
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return res.blob();
           })
