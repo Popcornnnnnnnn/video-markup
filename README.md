@@ -22,7 +22,7 @@ Reviewing AI-generated videos (9:16 portrait clips, walkthroughs, screen recordi
 | **Multi-box auto-numbering (`1`, `2`, `3`)** | Drawing 2+ boxes on the same frame automatically adds crisp numbered badges and outputs matching `(#1 14%,22%→46%,62%; #2 56%,56%→88%,84%)` coordinates for AI |
 | **Bidirectional draft sync** | Deleting a synced thumbnail in the composer draft immediately removes its red dot on the video; sending/clearing resets the video cleanly |
 | **Per-line anchor prompt sync** | Updates, inserts, or removes only the changed mark's line — manual edits you make to other lines in the composer are never overwritten |
-| **Mouse side Back (`button === 3`) / `⌘Z`** | Undoes the last stroke without navigating T3 Code back; undoing the final stroke removes the mark from your draft in place |
+| **Mouse Back / `⌘Z` / `Ctrl+Z`** | Undo one stroke at a time. Removing the last stroke on a frame clears its screenshot and comment. After the last marked frame, T3 Code also removes the standalone filename line and keeps the video attachment and any references in your own text. |
 | **`←` / `→` (`Shift + ←/→`) while paused** | Instant visual frame nudge (`1/30s` or `0.25s` with Shift) with 120ms debounced frame re-capture |
 | **`‹ 1/3 ›` long-video mark switcher** | Cycle effortlessly through closely spaced marks in long videos |
 | **`F` or expanded mode (zero subtitle blind zone)** | Hides native `<video controls>`, expands the gesture surface to 100% full-frame so bottom subtitles are box-selectable, and places a sleek dark slim control bar (play/pause, seek scrub bar with red mark dots, time, mute, `1×–2×` speed cycle, fullscreen) strictly below the video |
