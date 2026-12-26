@@ -76,17 +76,15 @@ export function App() {
       time: 1.24,
       stroke: {
         id: "seed-1",
+        kind: "box",
         points: [
-          { x: 0.35, y: 0.3 },
-          { x: 0.58, y: 0.28 },
-          { x: 0.62, y: 0.56 },
-          { x: 0.36, y: 0.58 },
-          { x: 0.35, y: 0.3 },
+          { x: 0.3, y: 0.25 },
+          { x: 0.68, y: 0.62 },
         ],
       },
       baseFrame: { dataUrl, width: 640, height: 360, timecode: "00:01.24s" },
       adapter,
-      emptyLabel: lang === "zh" ? "（已圈出画面区域）" : "(circled area)",
+      emptyLabel: lang === "zh" ? "（已框选画面区域）" : "(selected area)",
     });
     store.setNote({
       videoKey: "demo-sample",
@@ -108,8 +106,8 @@ export function App() {
           <h1 className="demo-title">video-markup</h1>
           <p className="demo-subtitle">
             {isZh
-              ? "像真正看视频一样随手圈画：单击播放/暂停，拖动直接圈画（支持内嵌、放大与真全屏），松手实时同步到对话框。"
-              : "Mark up videos while watching — click plays/pauses, drag circles directly on the video (inline, expanded & fullscreen), and marks sync live to your chat draft."}
+              ? "像真正看视频一样随手框选：单击播放/暂停，拖动直接框选区域（支持内嵌、放大与真全屏），松手实时同步到对话框。"
+              : "Mark up videos while watching — click plays/pauses, drag box-selects regions directly on the video (inline, expanded & fullscreen), and marks sync live to your chat draft."}
           </p>
         </div>
         <div className="demo-controls">
@@ -133,7 +131,7 @@ export function App() {
       <div className="demo-grid">
         <section className="demo-card">
           <div className="demo-card-label">
-            <span>{isZh ? "AI 回复里的视频（直接拖鼠标圈一圈试试）" : "Video in AI reply (drag to circle directly)"}</span>
+            <span>{isZh ? "AI 回复里的视频（直接拖鼠标框选区域试试）" : "Video in AI reply (drag to box-select directly)"}</span>
           </div>
           <VideoMarkupPlayer
             src={sampleVideoUrl}
@@ -146,7 +144,7 @@ export function App() {
           <div className="demo-tips">
             <div className="demo-tip">
               <strong>{isZh ? "单击 / 拖动" : "Click / Drag"}</strong>
-              {isZh ? "单击播放暂停，拖动超过 6px 即刻定格圈画" : "Click toggles play; drag >6px freezes & draws"}
+              {isZh ? "单击播放暂停，拖动超过 6px 即刻定格框选" : "Click toggles play; drag >6px freezes & box-selects"}
             </div>
             <div className="demo-tip">
               <strong>{isZh ? "鼠标侧键 / ⌘Z" : "Mouse Back / ⌘Z"}</strong>
@@ -154,7 +152,7 @@ export function App() {
             </div>
             <div className="demo-tip">
               <strong>{isZh ? "F 全屏 / ← → 微调" : "F Fullscreen / ← → Nudge"}</strong>
-              {isZh ? "真全屏继续圈画，方向键逐帧微调画面" : "Draw in fullscreen; arrow keys nudge frame"}
+              {isZh ? "真全屏继续框选，方向键逐帧微调画面" : "Box-select in fullscreen; arrow keys nudge frame"}
             </div>
           </div>
         </section>
@@ -179,8 +177,8 @@ export function App() {
             onChange={(e) => setDraftPrompt(e.target.value)}
             placeholder={
               isZh
-                ? "在左侧视频画面上随手拖一圈，带红圈和时间码的截图与文字会自动原位同步到这里…"
-                : "Drag directly on the video — annotated PNG frames and exact timecodes sync right here automatically…"
+                ? "在左侧视频画面上随手拖出一个框，带红框和时间码的截图与文字会自动原位同步到这里…"
+                : "Drag a box directly on the video — annotated PNG frames and exact timecodes sync right here automatically…"
             }
           />
         </section>

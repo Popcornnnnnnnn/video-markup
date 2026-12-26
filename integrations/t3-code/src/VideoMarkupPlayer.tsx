@@ -464,6 +464,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       setCurrentTime(g.pressTime);
       liveStrokeRef.current = {
         id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: "box",
         points: [g.startPt, pt],
       };
       paintCanvas(liveStrokeRef.current);
@@ -471,7 +472,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     }
     const stroke = liveStrokeRef.current;
     if (!stroke) return;
-    liveStrokeRef.current = { ...stroke, points: [...stroke.points, pt] };
+    liveStrokeRef.current = { ...stroke, points: [stroke.points[0]!, pt] };
     paintCanvas(liveStrokeRef.current);
   };
 
@@ -559,7 +560,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       />
       {showHint && isHovered && marks.length === 0 && !isDrawing ? (
         <span className="pointer-events-none absolute top-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2.5 py-1 text-[11px] text-white/90 backdrop-blur-md">
-          Drag to circle · Click to play · F fullscreen
+          Drag to box-select · Click to play · F fullscreen
         </span>
       ) : null}
       <div className="pointer-events-auto absolute top-2 right-2 z-20 flex items-center gap-1 opacity-0 transition group-hover/markup-video:opacity-100 focus-within:opacity-100">

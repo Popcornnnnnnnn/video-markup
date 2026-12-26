@@ -37,7 +37,7 @@ export function findMarkNearTime(
 export function formatMarksPromptBlock(
   mediaName: string,
   marks: ReadonlyArray<VideoMarkupMark>,
-  emptyLabel = "(circled area)",
+  emptyLabel = "(selected area)",
 ): string {
   if (marks.length === 0) return "";
   return [...marks]

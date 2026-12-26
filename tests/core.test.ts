@@ -76,7 +76,7 @@ describe("VideoMarkupStore & prompt sync", () => {
       adapter,
     });
     expect(store.getMarks("vid-1")).toHaveLength(1);
-    expect(prompt).toBe("Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (circled area)");
+    expect(prompt).toBe("Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (selected area)");
 
     // Second stroke at 2.25s merges into the same mark
     const m2 = store.addStroke({
@@ -133,7 +133,7 @@ describe("VideoMarkupStore & prompt sync", () => {
     expect(findMarkNearTime(marks, 1.3)?.time).toBe(1.2);
     expect(findMarkNearTime(marks, 5.0)).toBeNull();
     expect(formatMarksPromptBlock("demo.mp4", marks)).toBe(
-      "[demo.mp4 @ 00:01.20s] (circled area)\n[demo.mp4 @ 00:09.50s] (circled area)",
+      "[demo.mp4 @ 00:01.20s] (selected area)\n[demo.mp4 @ 00:09.50s] (selected area)",
     );
   });
 });

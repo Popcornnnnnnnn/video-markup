@@ -60,7 +60,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const store = props.store ?? defaultVideoMarkupStore;
   const videoKey = props.videoKey ?? `${props.src}::${props.name}`;
   const isZh = props.locale === "zh";
-  const emptyLabel = isZh ? "（已圈出画面区域）" : "(circled area)";
+  const emptyLabel = isZh ? "（已框选画面区域）" : "(selected area)";
 
   const marks = useSyncExternalStore(
     store.subscribe,
@@ -369,6 +369,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       setCurrentTime(g.pressTime);
       liveStrokeRef.current = {
         id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        kind: "box",
         points: [g.startPt, pt],
       };
       paintCanvas(liveStrokeRef.current);
@@ -377,7 +378,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
     const stroke = liveStrokeRef.current;
     if (!stroke) return;
-    liveStrokeRef.current = { ...stroke, points: [...stroke.points, pt] };
+    liveStrokeRef.current = { ...stroke, points: [stroke.points[0]!, pt] };
     paintCanvas(liveStrokeRef.current);
   };
 
@@ -506,7 +507,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
         {isHovered && marks.length === 0 && !isDrawing ? (
           <span className="vm-hint">
-            {isZh ? "拖动圈画 · 单击播放 · F 全屏" : "Drag to circle · Click to play · F fullscreen"}
+            {isZh ? "拖动框选 · 单击播放 · F 全屏" : "Drag to box-select · Click to play · F fullscreen"}
           </span>
         ) : null}
 
@@ -529,8 +530,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
           <button
             type="button"
             className="vm-icon-btn"
-            aria-label={isFullscreen ? (isZh ? "退出全屏" : "Exit fullscreen") : isZh ? "全屏圈画" : "Fullscreen markup"}
-            title={isFullscreen ? (isZh ? "退出全屏 (F)" : "Exit fullscreen (F)") : isZh ? "全屏圈画 (F)" : "Fullscreen markup (F)"}
+            aria-label={isFullscreen ? (isZh ? "退出全屏" : "Exit fullscreen") : isZh ? "全屏框选" : "Fullscreen markup"}
+            title={isFullscreen ? (isZh ? "退出全屏 (F)" : "Exit fullscreen (F)") : isZh ? "全屏框选 (F)" : "Fullscreen markup (F)"}
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();

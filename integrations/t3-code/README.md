@@ -23,7 +23,7 @@ This copies three self-contained modules into `apps/web/src/plugins/video-markup
    - Render `{!onOpen && src !== null && !failed ? overlayActions : null}` inside the outer `data-media-video-player="true"` span.
 2. **`components/chat/ChatMarkdownMedia.tsx`** & **`components/ChatMarkdown.tsx`**:
    - Pass `onImageExpand` and `threadKey` (via `scopedThreadKey`) to `ChatMarkdownVideo`.
-   - Render `<VideoMarkupPlayer mode="inline" ... />` in `ChatMarkdownVideo` so inline videos support direct drag-to-circle, expand, and container fullscreen.
+   - Render `<VideoMarkupPlayer mode="inline" ... />` in `ChatMarkdownVideo` so inline videos support direct drag-to-box-select, expand, and container fullscreen.
 3. **`components/chat/ExpandedImageDialog.tsx`**:
    - Render `<VideoMarkupPlayer mode="expanded" threadKey={threadKey} ... />` inside `ExpandedVideo`.
    - In `Dialog`'s `onOpenChange`, cancel closing when `document.fullscreenElement` is active so pressing `Esc` exits fullscreen first.

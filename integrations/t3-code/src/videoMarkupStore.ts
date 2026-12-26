@@ -12,6 +12,7 @@ export interface MarkupPoint {
 
 export interface FreehandStroke {
   readonly id: string;
+  readonly kind?: "box" | "freehand" | undefined;
   readonly points: ReadonlyArray<MarkupPoint>;
 }
 
@@ -138,6 +139,40 @@ export function drawMarkupStrokes(
   for (const stroke of strokes) {
     if (stroke.points.length < 2) continue;
     const pts = stroke.points.map((p) => ({ x: p.x * width, y: p.y * height }));
+    if (stroke.kind !== "freehand") {
+      const start = pts[0]!;
+      const end = pts[pts.length - 1]!;
+      const x = Math.min(start.x, end.x);
+      const y = Math.min(start.y, end.y);
+      const bw = Math.abs(end.x - start.x);
+      const bh = Math.abs(end.y - start.y);
+      if (bw < 2 && bh < 2) continue;
+      const radius = Math.min(8 * scale, bw / 4, bh / 4);
+      const traceBox = () => {
+        ctx.beginPath();
+        ctx.roundRect(x, y, bw, bh, radius);
+      };
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "rgba(255, 59, 48, 0.12)";
+      traceBox();
+      ctx.fill();
+
+      ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
+      ctx.shadowBlur = 5 * scale;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.92)";
+      ctx.lineWidth = haloWidth;
+      traceBox();
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = "#ff3b30";
+      ctx.lineWidth = coreWidth;
+      traceBox();
+      ctx.stroke();
+      continue;
+    }
+
     const trace = () => {
       ctx.beginPath();
       ctx.moveTo(pts[0]!.x, pts[0]!.y);
@@ -229,7 +264,7 @@ function formatVideoPromptBlock(
       const note = m.note.trim();
       return note
         ? `[${mediaName} @ ${m.timecode}] ${note}`
-        : `[${mediaName} @ ${m.timecode}] (circled area)`;
+        : `[${mediaName} @ ${m.timecode}] (selected area)`;
     })
     .join("\n");
 }

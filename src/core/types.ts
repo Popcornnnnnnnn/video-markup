@@ -5,6 +5,7 @@ export interface MarkupPoint {
 
 export interface FreehandStroke {
   readonly id: string;
+  readonly kind?: "box" | "freehand" | undefined;
   readonly points: ReadonlyArray<MarkupPoint>;
 }
 

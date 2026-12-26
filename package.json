@@ -1,7 +1,7 @@
 {
   "name": "video-markup",
   "version": "0.1.0",
-  "description": "T3 Code enhancement plugin for effortless in-player video markup — click plays/pauses, drag circles directly on video (inline, expanded, and fullscreen), mouse Back undoes, and marked frames sync live to your chat draft.",
+  "description": "T3 Code enhancement plugin for effortless in-player video markup — click plays/pauses, drag box-selects directly on video (inline, expanded, and fullscreen), mouse Back undoes, and marked frames sync live to your chat draft.",
   "type": "module",
   "license": "MIT",
   "author": "Weizhi Wang",

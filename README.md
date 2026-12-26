@@ -2,7 +2,7 @@
 
 # video-markup
 
-**An enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code)** that lets you circle and point directly on videos while watching — with zero Photoshop toolbars, zero mode switching, and live draft sync straight into your chat composer.
+**An enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code)** that lets you box-select regions directly on videos while watching — with zero Photoshop toolbars, zero mode switching, and live draft sync straight into your chat composer.
 
 Also ships as a standalone, framework-light TypeScript core + React component (`VideoMarkupPlayer`) you can drop into any web app.
 
@@ -13,8 +13,8 @@ Reviewing AI-generated videos (9:16 portrait clips, walkthroughs, screen recordi
 | Gesture | Behavior |
 | --- | --- |
 | **Click on video** | Native play / pause (never hijacked) |
-| **Drag (> 6px)** | Freezes at the exact press-down frame and draws a high-contrast coral-red stroke directly on the video |
-| **Draw multiple strokes** | Strokes on the same frame merge automatically into a single marked frame |
+| **Drag (> 6px)** | Freezes at the exact press-down frame and draws a high-contrast coral-red selection box directly on the video |
+| **Draw multiple boxes** | Multiple boxes on the same frame merge automatically into a single marked frame |
 | **Space / Click** | Resumes playback immediately; strokes fade out cleanly and reappear if you scrub back |
 | **Mouse side Back (`button === 3`) / `⌘Z`** | Undoes the last stroke without navigating T3 Code back; undoing the final stroke removes the mark from your draft in place |
 | **`←` / `→` while paused on a mark** | Nudges the underlying frame ±1 frame while keeping your drawing in place |
