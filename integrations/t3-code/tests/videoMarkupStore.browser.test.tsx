@@ -158,9 +158,15 @@ it("separates high-rate timestamps and two videos with the same name", async () 
   expect(draft()?.prompt).not.toContain(first.lastPromptLine);
 });
 
-it.each([0, 2])(
-  "keeps both reviews after a failed side chat and a newer mark at %ss",
-  async (time) => {
+it.each([
+  [0, ""],
+  [2, "/side "],
+  [0, "/side "],
+  [0, "  /BTW  "],
+  [0, "/side\n"],
+] as const)(
+  "keeps the correct box per note after a newer mark at %ss and failed %j chat",
+  async (time, command) => {
     const original = addVideoMarkupStroke({
       ...scope,
       time: 0,
@@ -176,18 +182,28 @@ it.each([0, 2])(
       ...scope,
       time,
       baseFrame,
-      stroke: { ...stroke, id: "new", note: "New" },
+      stroke: {
+        ...stroke,
+        id: "new",
+        note: "New",
+        points: [
+          { x: 0.5, y: 0.6 },
+          { x: 0.7, y: 0.8 },
+        ],
+      },
     });
     await synced();
-    store.setPrompt(thread, draft()!.prompt + "\n\n" + failed.prompt);
+    const failedPrompt = command + failed.prompt;
+    store.setPrompt(thread, draft()!.prompt + "\n\n" + failedPrompt);
     store.addImages(thread, failed.images);
-    restoreVideoMarkupDraft(snapshot);
-    restoreVideoMarkupDraft(snapshot);
+    restoreVideoMarkupDraft(snapshot, failedPrompt);
+    restoreVideoMarkupDraft(snapshot, failedPrompt);
     expect(marks().map((mark) => mark.time)).toEqual([0, time]);
     expect(new Set(marks().map((mark) => mark.timecode)).size).toBe(2);
-    expect(
-      expandVideoMarkupPrompt(threadKey, draft()!.prompt).match(/10%,20%→40%,50%/g),
-    ).toHaveLength(2);
+    const outgoing = expandVideoMarkupPrompt(threadKey, draft()!.prompt);
+    expect(outgoing).toContain("50%,60%→70%,80%) New");
+    expect(outgoing).toContain("10%,20%→40%,50%) Original");
+    expect(draft()!.prompt.startsWith(newer.lastPromptLine + "\n\n" + command)).toBe(true);
     resetVideoMarkupStoreForTests();
     await ensureVideoMarkupLoaded(threadKey);
     setVideoMarkupNote({ ...scope, markId: original.id, note: "Revised" });
@@ -195,6 +211,8 @@ it.each([0, 2])(
     expect(draft()!.prompt).toContain("New");
     store.removeImage(thread, original.imageId);
     expect(marks().map((mark) => mark.id)).toEqual([newer.id]);
-    expect(draft()!.prompt).toBe(newer.lastPromptLine);
+    expect(draft()!.prompt).toBe(
+      newer.lastPromptLine + (command.endsWith("\n") ? "\n\n/side" : ""),
+    );
   },
 );

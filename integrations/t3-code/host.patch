@@ -353,10 +353,19 @@
        index: 0,
 --- a/apps/web/src/composerDraftStore.ts
 +++ b/apps/web/src/composerDraftStore.ts
-@@ -268,6 +268,39 @@
+@@ -268,6 +268,48 @@
    return text;
  }
 
++// Failed side chats keep the command in the restored draft. Only match
++// standalone mark lines, never a timestamp mentioned in the user's prose.
++export function videoMarkupAnchorOffset(line: string, anchor: string): number {
++  const offset = /^\s*\/(?:side|btw(?:\s+\/btw)*)\s+/i.exec(line)?.[0].length ?? 0;
++  if (!line.startsWith(anchor, offset)) return -1;
++  const end = offset + anchor.length;
++  return end === line.length || line[end] === " " ? offset : -1;
++}
++
 +// Only frames committed to IndexedDB can be regenerated from their matching draft lines.
 +export const recoverableVideoMarkupImages = new Map<string, { threadKey: string; prefix: string }>();
 +
@@ -373,7 +382,7 @@
 +        const source = recoverableVideoMarkupImages.get(id);
 +        if (source?.threadKey !== key) return true;
 +        return !draft.prompt.split("\n").some(
-+          (line) => line === source.prefix || line.startsWith(source.prefix + " "),
++          (line) => videoMarkupAnchorOffset(line, source.prefix) >= 0,
 +        );
 +      });
 +      if (attachments.length !== draft.attachments.length) {
@@ -393,7 +402,7 @@
  const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
    {
      getItem: (name) => {
-@@ -282,8 +315,7 @@
+@@ -282,8 +324,7 @@
          if (composerDraftPendingWrite?.text !== text) {
            composerDraftBaseStorage.setItem(name, text);
          } else {
@@ -403,7 +412,7 @@
            for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
            confirmWrittenAttachments(composerDraftLastWrite.merged);
          }
-@@ -2967,7 +2999,8 @@
+@@ -2967,7 +3008,8 @@
        ...(persistedDraft.previewAnnotations ?? []).map(previewAnnotationContextReference),
        ...(persistedDraft.threadContexts ?? []).map(threadContextReference),
        ...(persistedDraft.environmentContexts ?? []).map(environmentContextReference),
@@ -483,7 +492,7 @@
              useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
            );
            restoreComposerDraft(composerDraftTarget, { ...snapshot, draftText: promptAtSend });
-+          restoreVideoMarkupDraft(markupSnapshot);
++          restoreVideoMarkupDraft(markupSnapshot, promptAtSend);
            if (wasFollowUpDraft && !hadNewDraft) markFollowUpDraft(composerDraftTarget);
          }
          for (const image of snapshot.images) {

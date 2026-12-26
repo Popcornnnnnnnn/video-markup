@@ -2,6 +2,7 @@ import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   DraftId,
   recoverableVideoMarkupImages,
+  videoMarkupAnchorOffset,
   resolveComposerDraftKey,
   useComposerDraftStore,
 } from "../../composerDraftStore";
@@ -43,7 +44,7 @@ function isReferenced(bucket: SavedBucket, mark: SavedMark) {
   )
     return false;
   const prefix = anchor(bucket, mark);
-  return draft.prompt.split("\n").some((line) => line === prefix || line.startsWith(prefix + " "));
+  return draft.prompt.split("\n").some((line) => videoMarkupAnchorOffset(line, prefix) >= 0);
 }
 
 function registerBackup(bucket: SavedBucket, mark: SavedMark) {

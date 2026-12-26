@@ -9,7 +9,12 @@ import { loadVideoMarkupBuckets, saveVideoMarkupBucket } from "./videoMarkupPers
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { fileContextReference } from "../../lib/composerContextRecords";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { DraftId, resolveComposerDraftKey, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  resolveComposerDraftKey,
+  useComposerDraftStore,
+  videoMarkupAnchorOffset,
+} from "../../composerDraftStore";
 import { releaseAttachmentUpload } from "../../lib/attachmentUploadQueue";
 import { formatTimecode, type CapturedMediaFrame } from "./frameCapture";
 import type { MediaActionSource } from "../../components/media/MediaActions";
@@ -338,9 +343,12 @@ export function expandVideoMarkupPrompt(threadKey: string, prompt: string): stri
     .split("\n")
     .map((line) => {
       for (const [anchor, expanded] of details) {
-        if (line !== anchor && !line.startsWith(anchor + " ")) continue;
+        const offset = videoMarkupAnchorOffset(line, anchor);
+        if (offset < 0) continue;
         details.delete(anchor);
-        return line.startsWith(expanded) ? line : expanded + line.slice(anchor.length);
+        return line.startsWith(expanded, offset)
+          ? line
+          : line.slice(0, offset) + expanded + line.slice(offset + anchor.length);
       }
       return line;
     })
@@ -358,16 +366,18 @@ function syncPrompt(
   if (before) {
     const anchor = prefix(mediaName, before);
     let index = lines.indexOf(before.lastPromptLine);
-    if (index === -1)
-      index = lines.findIndex((line) => line === anchor || line.startsWith(anchor + " "));
+    if (index === -1) index = lines.findIndex((line) => videoMarkupAnchorOffset(line, anchor) >= 0);
     // The user may have removed this line or rewritten its anchor.
     if (index < 0) return prompt;
-    const current = lines[index]!;
     if (after) {
+      const line = lines[index]!;
+      const offset = videoMarkupAnchorOffset(line, anchor);
+      const current = line.slice(offset);
       lines[index] =
-        preserveManualNote && current !== before.lastPromptLine
+        line.slice(0, offset) +
+        (preserveManualNote && current !== before.lastPromptLine
           ? prefix(mediaName, after) + current.slice(anchor.length)
-          : after.lastPromptLine;
+          : after.lastPromptLine);
     } else {
       lines.splice(index, 1);
       if (index === lines.length && lines[index - 1] === "") lines.pop();
@@ -710,7 +720,11 @@ export function retryVideoMarkupSync(input: MarkRef & { onAttachFallback?: Fallb
 
 // A transport may release the draft before the server replies. The send handler
 // keeps its own snapshot until acknowledgement, including for side chats.
-export function restoreVideoMarkupDraft(snapshot: readonly VideoMarkupBucket[]) {
+export function restoreVideoMarkupDraft(
+  snapshot: readonly VideoMarkupBucket[],
+  failedPrompt?: string,
+) {
+  const restoredLines = failedPrompt?.split("\n").length ?? 0;
   for (const bucket of snapshot) {
     const { threadKey } = bucket;
     if (!threadKey) continue;
@@ -732,11 +746,13 @@ export function restoreVideoMarkupDraft(snapshot: readonly VideoMarkupBucket[]) 
       const oldPrefix = prefix(bucket.compact ? "" : bucket.mediaName, saved);
       const nextPrefix = prefix(current.compact ? "" : current.mediaName, { timecode });
       if (oldPrefix !== nextPrefix) {
+        // Search only the appended section, even if an anchor was manually deleted.
         const index = lines.findLastIndex(
-          (line) => line === oldPrefix || line.startsWith(oldPrefix + " "),
+          (line, i) =>
+            i >= lines.length - restoredLines && videoMarkupAnchorOffset(line, oldPrefix) >= 0,
         );
         if (index >= 0) {
-          lines[index] = nextPrefix + lines[index]!.slice(oldPrefix.length);
+          lines[index] = lines[index]!.replace(oldPrefix, () => nextPrefix);
           changed = true;
         }
       }

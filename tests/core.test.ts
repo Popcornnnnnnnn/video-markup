@@ -458,6 +458,9 @@ it("keeps an early mark selectable when playback reveals a rounded frame interva
   const stop = watchVideoTiming(video);
   try {
     const mark = getVideoFrameTime(video);
+    seekVideoFrame(video, mark, "mark");
+    expect(video.currentTime).toBeGreaterThan(mark);
+    expect(video.currentTime - mark).toBeLessThan(0.0005);
     for (let i = 0; i < 16; i++) {
       next(0, { mediaTime: Math.round(i * 1000 / 30) / 1000, presentedFrames: i + 1 } as VideoFrameCallbackMetadata);
     }

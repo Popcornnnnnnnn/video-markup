@@ -962,7 +962,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       clearNudge();
       stepId.current++;
       videoEl.pause();
-      seekVideoFrame(videoEl, mark.time);
+      seekVideoFrame(videoEl, mark.time, "mark");
       setChosenMarkId(mark.id);
       selectStroke(undefined);
       setCurrentTime(mark.time);

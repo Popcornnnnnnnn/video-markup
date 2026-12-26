@@ -251,10 +251,15 @@ export function getVideoFrameTime(video: HTMLVideoElement, time = video.currentT
 
 // At exact fractional PTS boundaries Chromium may truncate to the preceding
 // presentation frame. Seek just inside the desired sample but report its real PTS.
-export function seekVideoFrame(video: HTMLVideoElement, time: number, source = video) {
+export function seekVideoFrame(
+  video: HTMLVideoElement,
+  time: number,
+  source: HTMLVideoElement | "mark" = video,
+) {
   const max = Number.isFinite(video.duration) ? video.duration - SEEK_EPSILON : Infinity;
-  // Probe videos share the source index. Never accumulate offsets for estimated steps.
-  const offset = timings.get(source)?.times ? SEEK_EPSILON : 0;
+  // An absolute jump can land just inside the saved frame before the index loads.
+  // Relative steps on unindexed video must never accumulate this offset.
+  const offset = source === "mark" || timings.get(source)?.times ? SEEK_EPSILON : 0;
   video.currentTime = Math.max(0, Math.min(time + offset, max));
 }
 

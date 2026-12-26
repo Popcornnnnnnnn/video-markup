@@ -676,7 +676,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     clearPendingNudge();
     video.pause();
     try {
-      seekVideoFrame(video, mark.time);
+      seekVideoFrame(video, mark.time, "mark");
     } catch {
       /* Ignore */
     }
