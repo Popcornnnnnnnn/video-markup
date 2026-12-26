@@ -93,13 +93,59 @@ describe("geometry & structured coordinates", () => {
     expect(formatStrokesCoords([box1], "en")).toBe("(box 12%,74%→68%,91%)");
     expect(formatStrokesCoords([box1], "zh")).toBe("(区域 12%,74%→68%,91%)");
     expect(formatStrokesCoords([box1, box2], "en")).toBe(
-      "(#1 12%,74%→68%,91%; #2 70%,10%→100%,28%)",
+      "(box 12%,74%→68%,91%) (box 70%,10%→100%,28%)",
     );
     expect(formatStrokesCoords([freehand], "en")).toBe("(box 15%,30%→45%,50%)");
   });
 });
 
 describe("per-line anchor prompt sync", () => {
+  it("preserves edits to empty frame placeholders through region additions and frame moves", () => {
+    let prompt = "";
+    const adapter: DraftSyncAdapter = {
+      onUpsertImage: vi.fn(),
+      onRemoveImage: vi.fn(),
+      onSyncPromptLine: update => { prompt = syncPromptLine(prompt, update); },
+    };
+    const store = new VideoMarkupStore();
+    const context = { videoKey: "empty", mediaName: "a.mp4", time: 2, baseFrame: FAKE_FRAME, adapter, locale: "zh" } as const;
+    const mark = store.addFrame(context);
+    prompt = prompt.replace("整帧", "保留暖色");
+    store.addStroke({ ...context, stroke: { id: "b", points: [{ x: .1, y: .1 }, { x: .2, y: .2 }] } });
+    store.setNote({ ...context, markId: mark.id, strokeId: "b", note: "放大" });
+    store.nudgeFrame({ ...context, markId: mark.id, time: 3 });
+    expect(prompt).toBe("[a.mp4 @ 00:03.00s] 保留暖色 · (区域 10%,10%→20%,20%) 放大");
+    prompt = "保留这行";
+    store.setNote({ ...context, markId: mark.id, strokeId: "b", note: "拉近" });
+    expect(prompt).toBe("保留这行");
+  });
+
+  it.each(["line", "block"])("keeps manual edits when adding and editing regions on the same frame (%s)", mode => {
+    let prompt = "Intro";
+    const adapter: DraftSyncAdapter = {
+      onUpsertImage: vi.fn(),
+      onRemoveImage: vi.fn(),
+      onSyncPromptLine: mode === "line" ? update => { prompt = syncPromptLine(prompt, update); } : undefined,
+      onSyncPromptBlock: (next, prev) => { prompt = replacePromptBlock(prompt, prev, next); },
+    };
+    const store = new VideoMarkupStore();
+    const context = { videoKey: "edited", mediaName: "demo.mp4", time: 2, baseFrame: FAKE_FRAME, adapter };
+    const mark = store.addFrame(context);
+    store.setNote({ ...context, markId: mark.id, note: "Warmer" });
+    prompt = prompt.replace("Warmer", "Cooler · keep contrast");
+    const stroke = { id: "title", points: [{ x: .1, y: .2 }, { x: .3, y: .4 }] };
+    store.addStroke({ ...context, stroke });
+    store.setNote({ ...context, markId: mark.id, strokeId: stroke.id, note: "Move" });
+    expect(prompt).toBe("Intro\n\n[demo.mp4 @ 00:02.00s] (Whole frame) Cooler · keep contrast · (box 10%,20%→30%,40%) Move");
+    prompt = prompt.replace("Move", "Shrink");
+    store.setNote({ ...context, markId: mark.id, note: "Fade" });
+    expect(prompt).toBe("Intro\n\n[demo.mp4 @ 00:02.00s] (Whole frame) Fade · (box 10%,20%→30%,40%) Shrink");
+    store.undoLastStroke(context);
+    expect(prompt).toBe("Intro\n\n[demo.mp4 @ 00:02.00s] Fade");
+    store.undoLastStroke(context);
+    expect(prompt).toBe("Intro");
+  });
+
   it("preserves manual edits to other mark lines without duplicating blocks", () => {
     const store = new VideoMarkupStore();
     let prompt = "Please polish these moments:";
@@ -144,7 +190,7 @@ describe("per-line anchor prompt sync", () => {
       ].join("\n"),
     );
 
-    // Adding a second box on m2 updates ONLY m2's line to #1/#2 coords; m1 stays untouched
+    // Adding a second box on m2 updates ONLY m2's line with both regions; m1 stays untouched
     store.addStroke({
       videoKey: "vid-anchor",
       mediaName: "clip.mp4",
@@ -158,7 +204,7 @@ describe("per-line anchor prompt sync", () => {
         "Please polish these moments:",
         "",
         "[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) My hand-written composer note!",
-        "[clip.mp4 @ 00:03.50s] (#1 50%,50%→80%,90%; #2 10%,10%→20%,20%) (selected area)",
+        "[clip.mp4 @ 00:03.50s] (box 50%,50%→80%,90%) (box 10%,10%→20%,20%) (selected area)",
       ].join("\n"),
     );
 
@@ -174,7 +220,7 @@ describe("per-line anchor prompt sync", () => {
         "Please polish these moments:",
         "",
         "[clip.mp4 @ 00:01.00s] (box 10%,20%→40%,50%) Updated from rail",
-        "[clip.mp4 @ 00:03.50s] (#1 50%,50%→80%,90%; #2 10%,10%→20%,20%) (selected area)",
+        "[clip.mp4 @ 00:03.50s] (box 50%,50%→80%,90%) (box 10%,10%→20%,20%) (selected area)",
       ].join("\n"),
     );
 
@@ -315,7 +361,7 @@ describe("VideoMarkupStore legacy block adapter & freehand/box strokes", () => {
     expect(m2.id).toBe(m1.id);
     expect(store.getMarks("vid-1")[0]!.strokes.map((s) => s.kind)).toEqual(["box", "freehand"]);
 
-    // Note edit updates in place with multi-stroke numbered coords
+    // Note edit updates in place with both region coordinates
     store.setNote({
       videoKey: "vid-1",
       markId: m1.id,
@@ -323,7 +369,7 @@ describe("VideoMarkupStore legacy block adapter & freehand/box strokes", () => {
       adapter,
     });
     expect(prompt).toBe(
-      "Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (#1 10%,10%→40%,40%; #2 50%,50%→80%,80%) Make title bigger",
+      "Please fix these issues:\n\n[clip.mp4 @ 00:02.15s] (box 10%,10%→40%,40%) (box 50%,50%→80%,80%) Make title bigger",
     );
 
     // Undo #1 removes freehand stroke, reverts coords to single box
@@ -377,6 +423,57 @@ describe("review gestures and attachment status", () => {
     stroke: { id: "one", kind: "box", points: [{ x: 0.1, y: 0.2 }, { x: 0.4, y: 0.5 }] },
     baseFrame: FAKE_FRAME,
   } as const;
+
+  it("keeps a frame-only comment distinct from a clip and removes the image and line on undo", async () => {
+    const store = new VideoMarkupStore({ renderFrame: async () => makeFakeFile() });
+    let prompt = "Keep me";
+    const adapter: DraftSyncAdapter = {
+      onUpsertImage: vi.fn(),
+      onRemoveImage: vi.fn(),
+      onSyncPromptLine: update => { prompt = syncPromptLine(prompt, update); },
+    };
+    const context = { ...input, adapter, locale: "zh" } as const;
+    const frame = store.addFrame(context);
+    expect(frame.strokes).toEqual([]);
+    expect(prompt).toBe("Keep me\n\n[clip.mp4 @ 00:02.00s] 整帧");
+    store.setNote({ ...context, markId: frame.id, note: "标题向上移动" });
+    expect(prompt).toContain("标题向上移动");
+    expect(store.addFrame(context).id).toBe(frame.id);
+    await vi.waitFor(() => expect(store.isImageSynced(frame.imageId)).toBe(true));
+    expect(adapter.onUpsertImage).toHaveBeenCalledTimes(1);
+    store.undoLastStroke(context);
+    expect(adapter.onRemoveImage).toHaveBeenCalledWith(frame.imageId);
+    expect(prompt).toBe("Keep me");
+    store.redo(context);
+    expect(prompt).toContain("标题向上移动");
+    expect(store.getMarks(input.videoKey)).toHaveLength(1);
+  });
+
+  it("restores an unnumbered frame note between two boxes and undoes each in order", () => {
+    const store = new VideoMarkupStore();
+    const first = store.addStroke(input);
+    const context = { ...input, markId: first.id };
+    store.setNote({ ...context, strokeId: "one", note: "Move up" });
+    const frame = store.addFrame(input);
+    expect(frame.imageId).toBe(first.imageId);
+    store.setNote({ ...context, note: "Warm this scene" });
+    store.addStroke({ ...input, stroke: { id: "two", points: [{ x: .6, y: .2 }, { x: .9, y: .5 }] } });
+    store.setNote({ ...context, strokeId: "two", note: "Shrink" });
+    const restored = new VideoMarkupStore();
+    restored.restore({ ...context, marks: structuredClone(store.getMarks(input.videoKey)) });
+    const current = () => restored.getMarks(input.videoKey)[0];
+    const expected = "[clip.mp4 @ 00:02.00s] (Whole frame) Warm this scene · (box 10%,20%→40%,50%) Move up · (box 60%,20%→90%,50%) Shrink";
+    expect(current()?.lastPromptLine).toBe(expected);
+    restored.undoLastStroke(context);
+    expect(current()?.note).toBe("Warm this scene");
+    expect(current()?.strokes).toHaveLength(1);
+    restored.undoLastStroke(context);
+    expect(current()?.lastPromptLine).toBe("[clip.mp4 @ 00:02.00s] (box 10%,20%→40%,50%) Move up");
+    restored.undoLastStroke(context);
+    expect(current()).toBeUndefined();
+    for (let i = 0; i < 3; i++) restored.redo(context);
+    expect(current()?.lastPromptLine).toBe(expected);
+  });
 
   it("keeps adjacent 60 fps frames distinct and restores removed per-box notes on redo", () => {
     const store = new VideoMarkupStore();
@@ -437,6 +534,10 @@ describe("review gestures and attachment status", () => {
       onRemoveImage: (id: string) => { ids.delete(id); },
     };
     const range = store.addRange({ ...input, adapter, start: 1, end: 3, frames: [FAKE_FRAME, FAKE_FRAME, FAKE_FRAME] });
+    store.setNote({ ...input, adapter, markId: range.id, note: "Cut the pause" });
+    expect(store.getMarks(input.videoKey)[0]?.lastPromptLine).toBe(
+      "[clip.mp4 @ 00:01.00s–00:03.00s] (Start, middle, end) Cut the pause",
+    );
     await vi.waitFor(() => expect(ids.size).toBe(3));
     ids.delete(range.imageId + "-middle");
     store.reconcileExternalImages(input.videoKey, ids, adapter);

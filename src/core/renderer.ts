@@ -1,16 +1,8 @@
 import type { FreehandStroke, VideoMarkupMark } from "./types.js";
 
-interface BadgeAnchor {
-  readonly label: string;
-  readonly x: number;
-  readonly y: number;
-}
-
 /**
  * Draws coral-red selection boxes (default) or freehand strokes with a dual-contrast white halo and dark drop
  * shadow so marks stay legible over both dark and bright video scenes.
- * When >= 2 strokes exist on the same frame, automatically renders compact numbered badges (1, 2, 3...)
- * matching the structured coordinate summary.
  */
 export function drawMarkupStrokes(
   ctx: CanvasRenderingContext2D,
@@ -21,7 +13,6 @@ export function drawMarkupStrokes(
   const scale = Math.max(0.9, Math.min(2.4, Math.min(width, height) / 480));
   const coreWidth = Math.max(3, 3.6 * scale);
   const haloWidth = coreWidth + Math.max(2.4, 3 * scale);
-  const badgeAnchors: BadgeAnchor[] = [];
 
   ctx.save();
   ctx.lineCap = "round";
@@ -38,7 +29,6 @@ export function drawMarkupStrokes(
       const bw = Math.abs(end.x - start.x);
       const bh = Math.abs(end.y - start.y);
       if (bw < 2 && bh < 2) continue;
-      badgeAnchors.push({ label: String(badgeAnchors.length + 1), x, y });
       const radius = Math.min(8 * scale, bw / 4, bh / 4);
       const traceBox = () => {
         ctx.beginPath();
@@ -65,12 +55,6 @@ export function drawMarkupStrokes(
       continue;
     }
 
-    badgeAnchors.push({
-      label: String(badgeAnchors.length + 1),
-      x: pts[0]!.x,
-      y: pts[0]!.y,
-    });
-
     const trace = () => {
       ctx.beginPath();
       ctx.moveTo(pts[0]!.x, pts[0]!.y);
@@ -95,36 +79,6 @@ export function drawMarkupStrokes(
     ctx.lineWidth = coreWidth;
     trace();
     ctx.stroke();
-  }
-
-  // Draw numbered badges in a second pass so later strokes never occlude earlier numbers.
-  if (badgeAnchors.length >= 2) {
-    const r = Math.max(9.5, 10.5 * scale);
-    const pad = r + 2.5 * scale;
-    const fontSize = Math.round(11.5 * scale);
-    ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    for (const anchor of badgeAnchors) {
-      const cx = Math.max(pad, Math.min(width - pad, anchor.x));
-      const cy = Math.max(pad, Math.min(height - pad, anchor.y));
-
-      ctx.shadowColor = "rgba(0, 0, 0, 0.55)";
-      ctx.shadowBlur = 4 * scale;
-      ctx.fillStyle = "#ff3b30";
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = Math.max(1.8, 2 * scale);
-      ctx.stroke();
-
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(anchor.label, cx, cy + 0.5 * scale);
-    }
   }
 
   ctx.restore();

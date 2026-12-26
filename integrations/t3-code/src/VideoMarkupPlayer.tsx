@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -8,6 +9,9 @@ import {
 } from "react";
 import {
   CheckIcon,
+  CornerDownLeftIcon,
+  MessageSquarePlusIcon,
+  ScissorsIcon,
   LoaderCircleIcon,
   RefreshCwIcon,
   ChevronLeftIcon,
@@ -31,6 +35,7 @@ import {
   type CapturedMediaFrame,
 } from "./frameCapture";
 import {
+  addVideoMarkupFrame,
   addVideoMarkupStroke,
   ensureVideoMarkupLoaded,
   addVideoMarkupRange,
@@ -41,6 +46,7 @@ import {
   buildVideoMarkupKey,
   drawMarkupStrokes,
   findMarkNearTime,
+  getVideoMarks,
   nudgeVideoMarkupFrame,
   removeVideoMarkupMark,
   setVideoMarkupNote,
@@ -66,6 +72,23 @@ const COARSE_STEP_SEC = 0.25;
 const NUDGE_DEBOUNCE_MS = 120;
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2] as const;
 const HINT_STORAGE_KEY = "t3-video-markup-hint-seen-v2";
+
+interface NoteEditor {
+  readonly key: string;
+  readonly markId?: string;
+  readonly strokeId?: string | undefined;
+  readonly pendingStroke?: FreehandStroke | undefined;
+  readonly pendingClip?: boolean;
+  readonly text?: string;
+}
+
+interface PendingCapture {
+  readonly key: string;
+  readonly controller: AbortController;
+  readonly done: () => void;
+  text: string;
+  resume: boolean;
+}
 
 interface ContentRect {
   readonly left: number;
@@ -168,6 +191,42 @@ function editBox(hit: StrokeHit, start: MarkupPoint, pt: MarkupPoint): FreehandS
   return { ...hit.stroke, points: [a, b].map(({ x, y }) => ({ x: x + dx, y: y + dy })) };
 }
 
+// Anchor to the selection, never to the moving pointer or the length of the note.
+// If every side would cover the selection or controls, use the rail below the video.
+function notePosition(stroke: FreehandStroke, rect: ContentRect, externalControls: boolean) {
+  let left = 1,
+    top = 1,
+    right = 0,
+    bottom = 0;
+  for (const point of stroke.points) {
+    left = Math.min(left, point.x);
+    top = Math.min(top, point.y);
+    right = Math.max(right, point.x);
+    bottom = Math.max(bottom, point.y);
+  }
+  const x1 = rect.left + rect.width * left;
+  const x2 = rect.left + rect.width * right;
+  const y1 = rect.top + rect.height * top;
+  const y2 = rect.top + rect.height * bottom;
+  const width = Math.min(252, Math.max(168, rect.width * 0.49));
+  const height = 38;
+  const gap = 12;
+  const maxX = rect.left * 2 + rect.width - width - 8;
+  const maxY = rect.top * 2 + rect.height - height - (externalControls ? 8 : 42);
+  const x = Math.min(maxX, Math.max(8, x1));
+  const y = Math.min(maxY, Math.max(42, (y1 + y2 - height) / 2));
+  const positions = [
+    { left: x2 + gap, top: y },
+    { left: x1 - width - gap, top: y },
+    { left: x, top: y2 + gap },
+    { left: x, top: y1 - height - gap },
+  ];
+  const position = positions.find(
+    (p) => p.left >= 8 && p.left <= maxX && p.top >= 42 && p.top <= maxY,
+  );
+  return position && { ...position, width, height };
+}
+
 function MarkPreview({ mark, left }: { mark: VideoMarkupMark; left: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const frame = mark.rangeFrames?.[1] ?? mark.baseFrame;
@@ -258,16 +317,29 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const noteInputRef = useRef<HTMLInputElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
-  const [selectedStrokeId, selectStroke] = useState<string>();
+  const [editor, setEditor] = useState<NoteEditor | null>(
+    props.initialMarkId ? { key: props.initialMarkId, markId: props.initialMarkId } : null,
+  );
+  const pristine = useRef(false);
+  const pending = useRef<PendingCapture | null>(null);
+  const [selectingClip, setSelectingClip] = useState(false);
   const [hoveredStrokeId, hoverStroke] = useState<string>();
   const [previewId, setPreviewId] = useState<string>();
   const [chosenMarkId, setChosenMarkId] = useState(props.initialMarkId);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [range, setRange] = useState<{ start: number; end: number } | null>(null);
-  const rangeAbort = useRef<AbortController | null>(null);
   const scrubRef = useRef<{ pointerId: number; from: number; range: boolean } | null>(null);
   const [capturing, setCapturing] = useState(false);
-  const captureId = useRef(0);
+  const cancelCapture = useCallback(() => {
+    const task = pending.current;
+    if (!task) return;
+    pending.current = null;
+    task.controller.abort();
+    task.done();
+    setRange(null);
+    setCapturing(false);
+    setEditor(null);
+  }, []);
   const frameStepQueue = useRef(Promise.resolve());
   const stepId = useRef(0);
 
@@ -324,12 +396,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     () => () => {
       if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       clearNudge();
-      rangeAbort.current?.abort();
-      rangeAbort.current = null;
-      captureId.current++;
+      cancelCapture();
       stepId.current++;
     },
-    [clearNudge, videoKey, props.threadKey],
+    [clearNudge, cancelCapture, videoKey, props.threadKey],
   );
 
   // Locate the underlying <video> rendered by MediaVideoPlayer and track its geometry + playback.
@@ -358,9 +428,13 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       setCurrentTime(videoEl.paused ? getVideoFrameTime(videoEl) : videoEl.currentTime);
     const unwatch = enabled ? watchVideoTiming(videoEl, onTime) : undefined;
     const onPlay = () => {
+      if (videoEl.paused) return;
+      cancelCapture();
       clearNudge();
       stepId.current++;
       setIsPlaying(true);
+      setEditor(null);
+      setSelectingClip(false);
       setChosenMarkId(undefined);
       hoverStroke(undefined);
     };
@@ -406,7 +480,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       resizeObserver?.disconnect();
       unwatch?.();
     };
-  }, [videoEl, enabled, clearNudge]);
+  }, [videoEl, enabled, clearNudge, cancelCapture]);
 
   useEffect(() => {
     const initial = props.initialTime;
@@ -426,8 +500,18 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         currentTime <= (chosen.endTime ?? chosen.time) + 0.001
       ? chosen
       : findMarkNearTime(marks, currentTime);
+  const editing = editor && !isDrawing && (!editor.markId || activeMark?.id === editor.markId);
   const activeStroke =
-    activeMark?.strokes.find((s) => s.id === selectedStrokeId) ?? activeMark?.strokes.at(-1);
+    editor && !editor.markId
+      ? editor.pendingStroke
+      : (activeMark?.strokes.find((s) => s.id === editor?.strokeId) ??
+        (activeMark?.frameNote === undefined ? activeMark?.strokes.at(-1) : undefined));
+  const openNote = useCallback((markId: string, strokeId?: string) => {
+    setSelectingClip(false);
+    pristine.current = false;
+    setEditor({ key: crypto.randomUUID(), markId, strokeId });
+  }, []);
+
   const activeMarkIndex = activeMark ? marks.findIndex((m) => m.id === activeMark.id) : -1;
 
   const paintCanvas = useCallback(
@@ -454,12 +538,14 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       }
       if (!strokes.length) return;
       drawMarkupStrokes(ctx, strokes, w, h);
-      const editing = strokes.find((stroke) => stroke.id === (extraStroke?.id ?? hoveredStrokeId));
-      if (!editing || editing.kind === "freehand") return;
+      const highlighted = strokes.find(
+        (stroke) => stroke.id === (extraStroke?.id ?? hoveredStrokeId),
+      );
+      if (!highlighted || highlighted.kind === "freehand") return;
       ctx.fillStyle = "white";
       ctx.strokeStyle = "#cf231e";
       ctx.lineWidth = 1.5;
-      for (const pt of corners(editing)) {
+      for (const pt of corners(highlighted)) {
         ctx.beginPath();
         ctx.arc(pt.x * w, pt.y * h, 4.5, 0, Math.PI * 2);
         ctx.fill();
@@ -470,8 +556,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   );
 
   useEffect(() => {
-    paintCanvas(liveStrokeRef.current);
-  }, [paintCanvas, marks, currentTime, isPlaying, isDrawing]);
+    paintCanvas(liveStrokeRef.current ?? editor?.pendingStroke ?? null);
+  }, [paintCanvas, marks, currentTime, isPlaying, isDrawing, editor?.pendingStroke]);
 
   const toNormalized = useCallback(
     (clientX: number, clientY: number, video: HTMLVideoElement): MarkupPoint => {
@@ -503,19 +589,22 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     (redo = false) => {
       clearNudge();
       stepId.current++;
-      if (rangeAbort.current || scrubRef.current?.range) {
-        rangeAbort.current?.abort();
-        rangeAbort.current = null;
-        scrubRef.current = null;
-        setRange(null);
-        setCapturing(false);
+      if (pending.current) {
+        if (document.activeElement === noteInputRef.current) {
+          surfaceRef.current?.focus({ preventScroll: true });
+        }
+        cancelCapture();
         return true;
       }
-      if (liveStrokeRef.current || capturing) {
+      if (selectingClip || scrubRef.current?.range) {
+        setSelectingClip(false);
+        scrubRef.current = null;
+        setRange(null);
+        return true;
+      }
+      if (liveStrokeRef.current) {
         liveStrokeRef.current = null;
         gestureRef.current = null;
-        captureId.current++;
-        setCapturing(false);
         setIsDrawing(false);
         paintCanvas(null);
         return true;
@@ -525,6 +614,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         ? redoVideoMarkupStroke(scope)
         : undoVideoMarkupStroke({ ...scope, preferredMarkId: activeMark?.id });
       if (!result) return false;
+      if (document.activeElement === noteInputRef.current) {
+        surfaceRef.current?.focus({ preventScroll: true });
+      }
+      setEditor(null);
       if (isPlaying || redo) {
         flashNotice(
           redo
@@ -536,7 +629,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     },
     [
       activeMark?.id,
-      capturing,
+      selectingClip,
+      cancelCapture,
       clearNudge,
       flashNotice,
       isPlaying,
@@ -576,6 +670,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
             return;
           }
           setChosenMarkId(undefined);
+          setEditor(null);
           seekVideoFrame(videoEl, time);
           setCurrentTime(time);
           if (!movingId) return;
@@ -687,7 +782,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       handleUndo(e.button === 4);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.defaultPrevented) return;
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (e.key === "Shift" && isHovered && !e.metaKey && !e.ctrlKey) setShiftHeld(true);
       const target = e.target;
       const owner = target instanceof Element ? target.closest("[data-markup-player]") : null;
@@ -696,13 +791,27 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         (target instanceof HTMLElement && target.isContentEditable);
-      if (isEditable) return;
+      // A cleared text field must keep its own undo history, even if it is empty now.
+      const undoNewMark =
+        !e.shiftKey &&
+        pristine.current &&
+        target instanceof HTMLInputElement &&
+        target === noteInputRef.current &&
+        !target.value;
+      if (isEditable && !undoNewMark) return;
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         if (handleUndo(e.shiftKey)) {
           e.preventDefault();
           e.stopPropagation();
         }
+        return;
+      }
+      if (isEditable) return;
+      if (e.key === "Escape" && selectingClip) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelectingClip(false);
         return;
       }
       if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "f") {
@@ -729,16 +838,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         handleNudgeFrame(e.key === "ArrowLeft" ? -1 : 1, e.shiftKey, e.altKey);
         return;
       }
-      if (
-        !isPlaying &&
-        activeMark &&
-        e.key === "Enter" &&
-        noteInputRef.current &&
-        !(target instanceof HTMLButtonElement)
-      ) {
+      if (!isPlaying && activeMark && e.key === "Enter" && !(target instanceof HTMLButtonElement)) {
         e.preventDefault();
         e.stopPropagation();
-        noteInputRef.current.focus({ preventScroll: true });
+        openNote(activeMark.id, activeStroke?.id);
       }
     };
 
@@ -766,6 +869,9 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     };
   }, [
     activeMark,
+    activeStroke,
+    openNote,
+    selectingClip,
     enabled,
     handleNudgeFrame,
     handleUndo,
@@ -825,13 +931,14 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       if (distPx < DRAG_THRESHOLD_PX) return;
       g.drawing = true;
       event.currentTarget.focus({ preventScroll: true });
+      setEditor(null);
+      setSelectingClip(false);
       setIsDrawing(true);
       if (showHint) {
         setShowHint(false);
         markHintSeen();
       }
       if (g.hit && g.hit.cursor !== "pointer") {
-        selectStroke(g.hit.stroke.id);
         liveStrokeRef.current = editBox(g.hit, g.startPt, pt);
         paintCanvas(liveStrokeRef.current);
         return;
@@ -882,9 +989,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
     if (!g.drawing) {
       if (cancelled) return;
-      if (g.hit) {
-        selectStroke(g.hit.stroke.id);
-        noteInputRef.current?.focus({ preventScroll: true });
+      if (g.hit && g.markId) {
+        openNote(g.markId, g.hit.stroke.id);
       } else {
         togglePlayPause();
       }
@@ -915,15 +1021,66 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     const scope = { threadKey: props.threadKey, videoKey };
     if (g.hit && g.hit.cursor !== "pointer" && g.markId) {
       updateVideoMarkupStroke({ ...scope, markId: g.markId, stroke: completedStroke });
+      openNote(g.markId, completedStroke.id);
       return;
     }
+    await captureNote(completedStroke, g.markId);
+  };
 
-    const token = ++captureId.current;
-    const done = beginVideoMarkupCapture(props.threadKey);
+  // Start the input in the pointer event. Keep its DOM identity through capture
+  // so typing, IME composition and native text undo survive slow frame indexing.
+  const beginNote = (stroke?: FreehandStroke, clip = false) => {
+    const task: PendingCapture = {
+      key: crypto.randomUUID(),
+      controller: new AbortController(),
+      done: beginVideoMarkupCapture(props.threadKey),
+      text: "",
+      resume: false,
+    };
+    pending.current = task;
+    pristine.current = true;
+    setEditor({ key: task.key, pendingStroke: stroke, pendingClip: clip, text: "" });
     setCapturing(true);
+    return task;
+  };
+
+  const completeNote = (task: PendingCapture, mark: VideoMarkupMark, strokeId?: string) => {
+    if (pending.current !== task) return;
+    pending.current = null;
+    const scope = { threadKey: props.threadKey, videoKey, markId: mark.id };
+    if (task.text) {
+      const prior = strokeId ? "" : (mark.frameNote ?? mark.note);
+      setVideoMarkupNote({
+        ...scope,
+        strokeId,
+        note: prior ? prior + " · " + task.text : task.text,
+      });
+    }
+    setCapturing(false);
+    setRange(null);
+    setChosenMarkId(mark.id);
+    setCurrentTime(mark.time);
+    setIsPlaying(false);
+    if (task.resume) {
+      void videoEl?.play().catch(() => {});
+    } else {
+      setEditor({ key: task.key, markId: mark.id, strokeId });
+    }
+  };
+
+  const captureNote = async (stroke?: FreehandStroke, selectedMarkId?: string) => {
+    if (!videoEl || capturing) return;
+    if (!stroke && activeMark?.frameNote !== undefined) {
+      openNote(activeMark.id);
+      return;
+    }
+    clearNudge();
+    stepId.current++;
+    videoEl.pause();
+    const task = beginNote(stroke);
     try {
       if (!(await waitForSeekSettled(videoEl))) throw new Error("Seek timed out");
-      if (token !== captureId.current || !videoEl.paused) return;
+      if (pending.current !== task || !videoEl.paused) return;
       const at = videoEl.currentTime;
       const baseFrame = await captureCurrentBaseFrame();
       if (!baseFrame) throw new Error("No frame");
@@ -931,57 +1088,60 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         prepareVideoTiming(videoEl),
         props.threadKey && ensureVideoMarkupLoaded(props.threadKey),
       ]);
-      if (token !== captureId.current) return;
+      if (pending.current !== task || !videoEl.paused || Math.abs(videoEl.currentTime - at) > 0.001)
+        return;
       const frameTime = getVideoFrameTime(videoEl, at);
-      const mark = addVideoMarkupStroke({
-        ...scope,
+      const input = {
+        threadKey: props.threadKey,
+        videoKey,
         mediaName,
         time: frameTime,
-        stroke: completedStroke,
-        selectedMarkId: g.markId,
+        selectedMarkId,
         baseFrame,
         onAttachFallback: props.onAttachFallback,
-      });
-      if (videoEl.paused && Math.abs(videoEl.currentTime - at) < 0.001) {
-        setCurrentTime(frameTime);
-        setChosenMarkId(mark.id);
-        selectStroke(completedStroke.id);
+      };
+      const before = getVideoMarks(props.threadKey, videoKey);
+      const mark = stroke ? addVideoMarkupStroke({ ...input, stroke }) : addVideoMarkupFrame(input);
+      if (!stroke && before.some((m) => m.id === mark.id && m.frameNote !== undefined)) {
+        pristine.current = false;
       }
+      completeNote(task, mark, stroke?.id);
     } catch {
-      if (token === captureId.current)
+      if (pending.current === task)
         flashNotice(vmText("无法截取此帧，请重试", "Could not capture frame. Try again."));
     } finally {
-      done();
-      if (token === captureId.current) setCapturing(false);
+      if (pending.current === task) cancelCapture();
+      task.done();
     }
   };
 
   const jumpToMark = useCallback(
-    (mark: VideoMarkupMark) => {
+    (mark: VideoMarkupMark, strokeId?: string) => {
       if (!videoEl) return;
+      cancelCapture();
       clearNudge();
       stepId.current++;
       videoEl.pause();
       seekVideoFrame(videoEl, mark.time, "mark");
       setChosenMarkId(mark.id);
-      selectStroke(undefined);
+      openNote(mark.id, strokeId);
       setCurrentTime(mark.time);
       setIsPlaying(false);
-      surfaceRef.current?.focus({ preventScroll: true });
     },
-    [videoEl, clearNudge],
+    [videoEl, clearNudge, openNote, cancelCapture],
   );
 
   useEffect(() => {
     if (!enabled || !videoEl) return;
     const onJump = (e: Event) => {
-      const detail = (e as CustomEvent<{ threadKey: string; videoKey: string; markId: string }>)
-        .detail;
+      const detail = (
+        e as CustomEvent<{ threadKey: string; videoKey: string; markId: string; strokeId?: string }>
+      ).detail;
       if (!detail || detail.threadKey !== props.threadKey || detail.videoKey !== videoKey) return;
       const mark = marks.find((m) => m.id === detail.markId);
       if (!mark) return;
       e.preventDefault();
-      jumpToMark(mark);
+      jumpToMark(mark, detail.strokeId);
       if (props.mode === "inline")
         rootRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     };
@@ -998,20 +1158,19 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
   const isExpanded = props.mode === "expanded" || isFullscreen;
   const useExternalControls = enabled && isExpanded;
+  const compactActions = contentRect.left * 2 + contentRect.width < 274;
   const showRangeOverlay =
-    !isExpanded && marks.length === 0 && !isDrawing && (shiftHeld || !!range);
+    !isExpanded && marks.length === 0 && !isDrawing && (shiftHeld || selectingClip || !!range);
   const preview = marks.find((m) => m.id === previewId);
   const failed = marks.filter((m) => m.syncStatus === "error");
   const syncing = capturing || marks.some((m) => m.syncStatus === "pending");
 
   const commitRange = async (from: number, to: number) => {
-    if (!videoEl || rangeAbort.current) return;
+    if (!videoEl || pending.current) return;
     const start = Math.min(from, to);
     const end = Math.max(from, to);
-    const controller = new AbortController();
-    rangeAbort.current = controller;
-    const done = beginVideoMarkupCapture(props.threadKey);
-    setCapturing(true);
+    const task = beginNote(undefined, true);
+    const { controller } = task;
     try {
       const [frames] = await Promise.all([
         captureVideoRange(videoEl, start, end, controller.signal),
@@ -1022,6 +1181,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         flashNotice(vmText("请选取更长的片段", "Select a longer clip"));
         return;
       }
+      const before = getVideoMarks(props.threadKey, videoKey);
       const mark = addVideoMarkupRange({
         threadKey: props.threadKey,
         videoKey,
@@ -1031,17 +1191,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         frames,
         onAttachFallback: props.onAttachFallback,
       });
-      jumpToMark(mark);
+      if (before.some((m) => m.id === mark.id)) pristine.current = false;
+      seekVideoFrame(videoEl, mark.time, "mark");
+      completeNote(task, mark);
     } catch {
       if (!controller.signal.aborted)
         flashNotice(vmText("片段截图失败，请重试", "Could not capture clip. Try again."));
     } finally {
-      if (controller === rangeAbort.current) {
-        rangeAbort.current = null;
-        setRange(null);
-        setCapturing(false);
-      }
-      done();
+      if (pending.current === task) cancelCapture();
+      task.done();
     }
   };
 
@@ -1085,8 +1243,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         setChosenMarkId(undefined);
         setPreviewId(undefined);
         e.currentTarget.focus({ preventScroll: true });
-        if (e.shiftKey) videoEl.pause();
-        scrubRef.current = { pointerId: e.pointerId, range: e.shiftKey, from: pointerTime(e) };
+        setEditor(null);
+        const selectRange = selectingClip || e.shiftKey;
+        if (selectRange) videoEl.pause();
+        scrubRef.current = { pointerId: e.pointerId, range: selectRange, from: pointerTime(e) };
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
@@ -1103,7 +1263,10 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         if (!pointer.range) return;
         const to = pointerTime(e);
         if (Math.abs(to - pointer.from) < 0.001) setRange(null);
-        else void commitRange(pointer.from, to);
+        else {
+          setSelectingClip(false);
+          void commitRange(pointer.from, to);
+        }
       }}
       onLostPointerCapture={() => {
         if (!scrubRef.current) return;
@@ -1115,8 +1278,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         setRange(null);
       }}
       className={cn(
-        "relative flex h-5 min-w-0 flex-1 touch-none items-center select-none",
-        shiftHeld || range ? "cursor-crosshair" : "cursor-pointer",
+        "relative flex h-5 min-h-5 min-w-0 flex-1 touch-none items-center select-none",
+        shiftHeld || selectingClip || range ? "cursor-crosshair" : "cursor-pointer",
       )}
     >
       <div
@@ -1156,11 +1319,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
               onFocus={() => setPreviewId(mark.id)}
               onBlur={() => setPreviewId(undefined)}
               onPointerDown={(e) => {
-                if (!e.shiftKey) e.stopPropagation();
+                if (!e.shiftKey && !selectingClip) e.stopPropagation();
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (!e.shiftKey && !rangeAbort.current) jumpToMark(mark);
+                if (!e.shiftKey && !selectingClip && !pending.current) jumpToMark(mark);
               }}
               style={{
                 left: `${start}%`,
@@ -1190,6 +1353,100 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       ) : null}
     </div>
   );
+
+  const position =
+    editing && activeStroke
+      ? notePosition(activeStroke, contentRect, useExternalControls)
+      : undefined;
+  const floating = !!position;
+  useLayoutEffect(() => {
+    if (editing) noteInputRef.current?.focus({ preventScroll: true });
+  }, [editing, editor?.key, floating]);
+
+  const finishNote = () => {
+    setEditor(null);
+    surfaceRef.current?.focus({ preventScroll: true });
+    if (pending.current) pending.current.resume = true;
+    else void videoEl?.play().catch(() => {});
+  };
+  const editorNode = editing ? (
+    <div
+      data-video-note-placement={position ? "floating" : "docked"}
+      style={position}
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "flex items-center gap-1 rounded-xl border p-1 shadow-sm transition-shadow",
+        position
+          ? "absolute z-30 border-white/25 bg-zinc-950/95 text-white shadow-lg shadow-black/25 backdrop-blur-lg"
+          : cn(
+              "min-w-40 flex-1",
+              isExpanded
+                ? "border-white/20 bg-black/35 text-white"
+                : "border-border bg-background text-foreground",
+            ),
+      )}
+    >
+      <input
+        key={editor.key}
+        ref={noteInputRef}
+        data-video-note=""
+        aria-label={vmText("批注内容", "Markup note")}
+        type="text"
+        value={
+          editor.text ??
+          (activeStroke
+            ? (activeStroke.note ?? "")
+            : (activeMark?.frameNote ?? activeMark?.note ?? ""))
+        }
+        placeholder={
+          editor.pendingClip || activeMark?.endTime !== undefined
+            ? vmText("这段想怎么改？", "Add a clip note…")
+            : activeStroke
+              ? vmText("这里想怎么改？", "Add a note…")
+              : vmText("这一帧想怎么改？", "Add a frame note…")
+        }
+        onChange={(e) => {
+          pristine.current = false;
+          const note = e.target.value;
+          if (pending.current?.key === editor.key) {
+            pending.current.text = note;
+            setEditor({ ...editor, text: note });
+          } else if (activeMark && editor.markId === activeMark.id) {
+            setVideoMarkupNote({
+              threadKey: props.threadKey,
+              videoKey,
+              markId: activeMark.id,
+              strokeId: activeStroke?.id,
+              note,
+            });
+          }
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            finishNote();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancelCapture();
+            setEditor(null);
+            surfaceRef.current?.focus({ preventScroll: true });
+          }
+        }}
+        className="h-7 min-w-0 flex-1 bg-transparent px-1.5 text-left text-[13px] caret-red-500 outline-none placeholder:opacity-60"
+      />
+      <button
+        type="button"
+        title={vmText("记下并继续播放 (Enter)", "Keep watching (Enter)")}
+        aria-label={vmText("记下并继续播放", "Keep watching")}
+        onClick={finishNote}
+        className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-current/10 transition hover:bg-current/20"
+      >
+        <CornerDownLeftIcon className="size-3.5" />
+      </button>
+    </div>
+  ) : null;
 
   const overlayNodes: ReactNode = enabled ? (
     <>
@@ -1235,9 +1492,77 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         </div>
       )}
 
+      {position ? editorNode : null}
+      {!isDrawing && duration > 0 && (
+        <div
+          className={cn(
+            "absolute top-2 left-2 z-20 flex items-center gap-1 transition-opacity",
+            !selectingClip &&
+              "pointer-events-none opacity-0 group-hover/markup-video:pointer-events-auto group-hover/markup-video:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+          )}
+        >
+          {!isPlaying && !selectingClip && (
+            <button
+              type="button"
+              data-video-frame-note=""
+              disabled={capturing}
+              aria-label={vmText("批注此帧", "Comment on frame")}
+              title={vmText("直接批注此帧，无需框选", "Comment on this frame without drawing")}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-black/60 px-2 text-xs text-white backdrop-blur-md transition hover:bg-black/80"
+              onClick={(e) => {
+                e.stopPropagation();
+                void captureNote(undefined, activeMark?.id);
+              }}
+            >
+              <MessageSquarePlusIcon className="size-3.5" />
+              {!compactActions && vmText("批注此帧", "Frame")}
+            </button>
+          )}
+          <button
+            type="button"
+            data-video-select-clip=""
+            disabled={capturing}
+            aria-pressed={selectingClip}
+            aria-label={
+              selectingClip
+                ? vmText("取消选择", "Cancel selection")
+                : vmText("选片段", "Select clip")
+            }
+            title={vmText(
+              "拖动进度条选择片段，也可以按住 Shift 拖动",
+              "Drag the timeline to select a clip, or Shift + drag",
+            )}
+            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg bg-black/60 px-2 text-xs text-white backdrop-blur-md transition hover:bg-black/80 aria-pressed:bg-white aria-pressed:text-black"
+            onClick={(e) => {
+              e.stopPropagation();
+              videoEl?.pause();
+              setEditor(null);
+              setSelectingClip(!selectingClip);
+            }}
+          >
+            <ScissorsIcon className="size-3.5" />
+            {selectingClip
+              ? vmText("取消", "Cancel")
+              : !compactActions && vmText("选片段", "Select clip")}
+          </button>
+        </div>
+      )}
+      {selectingClip && !range && (
+        <span className="pointer-events-none absolute inset-x-0 bottom-11 z-20 flex justify-center">
+          <span className="rounded-full bg-black/70 px-2.5 py-1 text-[11px] text-white backdrop-blur-md">
+            {vmText("横向拖动进度条选片段", "Drag across the timeline to select a clip")}
+          </span>
+        </span>
+      )}
       {/* One-time subtle hover whisper until first mark */}
-      {showHint && isHovered && marks.length === 0 && !isDrawing ? (
-        <span className="pointer-events-none absolute top-2.5 left-2.5 z-20 rounded-full bg-black/55 px-2.5 py-1 text-[11px] text-white/90 backdrop-blur-md">
+      {showHint &&
+      isHovered &&
+      marks.length === 0 &&
+      !isDrawing &&
+      !selectingClip &&
+      !compactActions &&
+      contentRect.height + 2 * contentRect.top >= 124 ? (
+        <span className="pointer-events-none absolute bottom-12 left-2.5 z-20 rounded-full bg-black/55 px-2.5 py-1 text-[11px] text-white/90 backdrop-blur-md">
           {shiftHeld
             ? vmText(
                 "拖动画面手绘 · 拖动进度条选片段",
@@ -1471,7 +1796,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
                 </div>
               ) : null}
 
-              {activeMark ? (
+              {position ? null : editorNode}
+              {activeMark && !capturing ? (
                 <>
                   <span
                     title={vmText(
@@ -1485,64 +1811,6 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
                   >
                     {activeMark.timecode}
                   </span>
-                  {activeStroke && activeMark.strokes.length > 1 && (
-                    <button
-                      type="button"
-                      className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-red-600 text-[11px] font-semibold text-white"
-                      aria-label={vmText("切换批注区域", "Select next region")}
-                      title={vmText("切换批注区域", "Select next region")}
-                      onClick={() => {
-                        const next =
-                          (activeMark.strokes.indexOf(activeStroke) + 1) %
-                          activeMark.strokes.length;
-                        selectStroke(activeMark.strokes[next]!.id);
-                        noteInputRef.current?.focus({ preventScroll: true });
-                      }}
-                    >
-                      {activeMark.strokes.indexOf(activeStroke) + 1}
-                    </button>
-                  )}
-                  <input
-                    ref={noteInputRef}
-                    data-video-note=""
-                    aria-label={vmText("批注内容", "Markup note")}
-                    type="text"
-                    value={activeStroke ? (activeStroke.note ?? "") : activeMark.note}
-                    placeholder={
-                      activeMark.endTime !== undefined
-                        ? vmText("补充片段说明…", "Add a clip note…")
-                        : activeMark.strokes.length > 1
-                          ? vmText(
-                              "补充这帧说明 · 点击框切换…",
-                              "Add a note · Click a box to switch…",
-                            )
-                          : vmText("补充这帧说明…", "Add a frame note…")
-                    }
-                    onChange={(e) =>
-                      setVideoMarkupNote({
-                        threadKey: props.threadKey,
-                        videoKey,
-                        markId: activeMark.id,
-                        strokeId: activeStroke?.id,
-                        note: e.target.value,
-                      })
-                    }
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.nativeEvent.isComposing) return;
-                      if (e.key === "Enter" || e.key === "Escape") {
-                        e.preventDefault();
-                        surfaceRef.current?.focus({ preventScroll: true });
-                        if (e.key === "Enter") void videoEl?.play().catch(() => {});
-                      }
-                    }}
-                    className={cn(
-                      "h-7 min-w-20 flex-1 rounded-md border px-2 text-xs focus:outline-none",
-                      isExpanded
-                        ? "border-white/12 bg-black/35 text-white placeholder:text-zinc-400 focus:border-white/35"
-                        : "border-input bg-background text-foreground placeholder:text-muted-foreground focus:border-ring",
-                    )}
-                  />
                   <button
                     type="button"
                     title={vmText("撤销上一笔 (⌘Z / 鼠标侧键)", "Undo (Ctrl/⌘ Z · Mouse Back)")}
@@ -1578,7 +1846,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
                     <Trash2Icon className="size-3.5" />
                   </button>
                 </>
-              ) : (
+              ) : editorNode && !position ? null : (
                 <div className="flex-1" />
               )}
 
