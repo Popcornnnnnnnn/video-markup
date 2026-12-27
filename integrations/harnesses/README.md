@@ -1,0 +1,84 @@
+# Video Markup
+
+[English](#english)
+
+用本机 Node.js 22 或更高版本。从仓库根目录运行一次构建，然后任选一个客户端安装。请保留构建目录，尤其是隐藏的市场清单。安装后新开一个会话，输入「打开刚生成的视频，我要批注」。框选后直接输入，按 Enter 继续看，点「提交」才把意见交回当前会话。
+
+如果客户端支持 MCP Apps，24 MiB 以内的视频会直接在对话中打开。其他情况会打开本机浏览器。请保持会话连接，未提交的批注会在一小时后过期。以下安装命令只在本机生效。
+
+## Build · 构建
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+```
+
+## Claude Code
+
+本次会话使用 / Load for one session
+
+```sh
+claude --plugin-dir "$PWD/dist/plugins/claude"
+```
+
+长期安装 / Install for future sessions
+
+```sh
+claude plugin marketplace add "$PWD/dist/plugins"
+claude plugin install video-markup@video-markup-local
+```
+
+## Codex
+
+```sh
+codex plugin marketplace add "$PWD/dist/plugins"
+codex plugin add video-markup@video-markup-local
+```
+
+## Antigravity
+
+```sh
+agy plugin install "$PWD/dist/plugins/antigravity"
+```
+
+## English
+
+Use Node.js 22+ on the same machine as the video. From the repository root, build once and choose the install commands above for your client. Keep the generated marketplace directory, including hidden files. In a new session, ask “Open the latest video so I can mark it up.” Draw a box, type a note and press Enter to resume. Submit the reviewed draft to return the notes and screenshots to the conversation.
+
+Each plugin bundles the same skill, MCP server and player. Clients with MCP Apps show videos up to 24 MiB inline. Other reviews open in a local browser. Stay connected and submit within one hour. The commands above install plugins locally.
+
+## Verify · 检查安装
+
+```sh
+claude plugin details video-markup
+codex plugin list -m video-markup-local --json
+agy plugin list --json
+```
+
+## Uninstall · 卸载
+
+```sh
+claude plugin uninstall video-markup@video-markup-local
+claude plugin marketplace remove video-markup-local
+codex plugin remove video-markup@video-markup-local
+codex plugin marketplace remove video-markup-local
+agy plugin uninstall video-markup
+```
+
+## CLI / MCP
+
+在构建后的仓库根目录试用。第一条命令使用示例视频，第二条启动供其他客户端连接的 stdio MCP 服务。
+
+Run from a built checkout. The first command opens the sample video. The second starts an MCP server for a local stdio client.
+
+```sh
+node runtime/cli.mjs review src/demo/sample.mp4 --lang zh
+node runtime/cli.mjs mcp
+```
+
+- **CLI** · 可用 `--lang en` 切换为英文，`--no-open` 只打印本机链接，`--out <目录>` 指定保存位置。保持命令运行，提交或取消后从 stdout 读取 JSON。默认保存到 `~/.local/share/video-markup/reviews/<id>/`，包含 Markdown、JSON 和 PNG。取消不生成批注文件。
+- **MCP** · 在客户端里将命令设为 `node`，两个参数依次为构建后 `runtime/cli.mjs` 的绝对路径和 `mcp`。可配合 [Skill](../../skills/video-markup/SKILL.md)。会话链接仅限本机使用，请勿分享。提交后 Agent 可以读取意见和截图，使用远程模型时请留意发送内容。
+
+Use `--lang en` for English, `--no-open` for a local link on stderr, or `--out <directory>` for a custom output folder. Keep the process running until stdout returns the submitted or cancelled JSON result. Submitted reviews include Markdown, JSON and PNG files under `~/.local/share/video-markup/reviews/<id>/` by default. Cancelling leaves no review files.
+
+For MCP, configure `node` with the absolute path to the built `runtime/cli.mjs` and `mcp` as separate arguments. The [skill](../../skills/video-markup/SKILL.md) explains how to use the tools. Keep the local link private. The calling agent can read submitted notes and screenshots, which may be sent to its model provider.

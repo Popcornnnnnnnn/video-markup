@@ -21,3 +21,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      - run: pnpm test:agent
+      - run: pnpm verify:review && pnpm verify:inline
+        env:
+          CHROME: /usr/bin/google-chrome

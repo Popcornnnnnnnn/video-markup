@@ -1,0 +1,102 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { strict as assert } from "node:assert";
+import { launchBrowser } from "./test-browser.mjs";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { resolve, join } from "node:path";
+
+const home = await mkdtemp(join(tmpdir(), "markup-app-"));
+const client = new Client(
+  { name: "inline-test", version: "1" },
+  {
+    capabilities: {
+      extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
+    },
+  },
+);
+let browser;
+try {
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("runtime/cli.mjs"), "mcp"],
+      env: { ...process.env, HOME: home, USERPROFILE: home, VIDEO_MARKUP_NO_OPEN: "1" },
+    }),
+  );
+  const tools = (await client.listTools()).tools;
+  const uri = tools.find((t) => t.name === "video_review_open")._meta.ui.resourceUri;
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const file = resolve(process.env.VIDEO_MARKUP_SAMPLE || "src/demo/sample.mp4");
+  const opened = await call("video_review_open", { file, lang: "zh" });
+  const { id, mode } = opened.structuredContent;
+  assert.equal(mode, "inline");
+  assert.equal((await call("video_review_wait", { id, timeoutMs: 0 })).structuredContent.status, "pending");
+  const html = (await client.readResource({ uri })).contents[0].text;
+  browser = await launchBrowser();
+  const page = await browser.newPage({ viewport: { width: 1260, height: 790 } });
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", (e) => console.error(e.message.slice(0, 180)));
+  await page.exposeFunction("callTool", call);
+  // Minimal host surrogate. All tool calls go to the real stdio server.
+  await page.evaluate(
+    ({ html, opened }) => {
+      const frame = document.createElement("iframe");
+      frame.style = "width:100%;height:750px;border:none";
+      frame.sandbox = "allow-scripts";
+      const post = (msg) => frame.contentWindow.postMessage({ jsonrpc: "2.0", ...msg }, "*");
+      window.onmessage = async ({ data }) => {
+        const { id, method, params } = data;
+        if (method === "ui/initialize")
+          post({
+            id,
+            result: {
+              protocolVersion: params.protocolVersion,
+              hostInfo: { name: "review-test", version: "1" },
+              hostCapabilities: { serverTools: {} },
+              hostContext: { theme: "dark", displayMode: "inline" },
+            },
+          });
+        if (method === "ui/notifications/initialized")
+          post({ method: "ui/notifications/tool-result", params: opened });
+        if (method === "tools/call")
+          post({ id, result: await window.callTool(params.name, params.arguments) });
+      };
+      frame.srcdoc = html;
+      document.body.append(frame);
+    },
+    { html, opened },
+  );
+  const frame = page.frameLocator("iframe");
+  const area = frame.locator("[data-video-markup-gesture]");
+  await area.hover();
+  await frame.locator("video").evaluate(async (v) => {
+    if (v.readyState < 2)
+      await new Promise((resolve) => v.addEventListener("loadeddata", resolve, { once: true }));
+  });
+  const box = await area.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.59, box.y + box.height * 0.09);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.84, box.y + box.height * 0.54, { steps: 10 });
+  await page.mouse.up();
+  await frame.locator("[data-video-note]:focus").waitFor();
+  await page.keyboard.insertText("把这里缩小一点");
+  await frame.getByTestId("review-mark").locator("img").waitFor();
+  await mkdir(".verify", { recursive: true });
+  await page.screenshot({ path: ".verify/inline-review.png" });
+  const waiting = call("video_review_wait", { id, timeoutMs: 10000 });
+  await frame.getByTestId("review-submit").click();
+  await frame.getByTestId("review-submitted").waitFor();
+  const result = (await waiting).structuredContent;
+  assert.equal(result.status, "submitted");
+  assert.match(result.prompt, /把这里缩小一点/);
+  assert.ok(result.jsonPath.startsWith(await realpath(home)) || result.jsonPath.startsWith(home));
+  const image = (await call("video_review_image", { id, index: 0 })).content[0];
+  assert.equal(image.type, "image");
+  assert.equal(image.data, await readFile(result.images[0], "base64"));
+  console.log("MCP App iframe → submitted review → PNG readback passed");
+} finally {
+  await browser?.close();
+  await client.close();
+  await rm(home, { recursive: true, force: true });
+}

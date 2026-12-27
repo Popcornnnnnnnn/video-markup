@@ -2,9 +2,14 @@
 
 # video-markup
 
-**A video review plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Mark changes as you watch. Timestamps, screenshots and notes go into one chat draft for your agent.
+**Show your agent what to change as you watch.** Draw a box, comment on a frame or select a clip. The player pairs each note with its timestamp and screenshots.
 
-[Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Watch the 30-second walkthrough](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-en.mp4) · [Install in T3 Code](integrations/t3-code/README.md)
+- **[T3 Code enhancement plugin](integrations/t3-code/README.md)** · Mark the video in chat. Notes appear in your draft as you go. Send when ready.
+- **[Claude Code, Codex and Antigravity](integrations/harnesses/README.md#english)** · In a new conversation, ask “Open the latest video so I can mark it up.” Review inline where supported or in your local browser. Choose **Preview** to check the text and images, then **Submit review** to return them to your agent.
+- **[VS Code / Copilot](integrations/vscode/README.md#review-in-vs-code)** · Right-click a video, choose **Review Video**, then save and copy for Copilot. You can also start from an MCP-enabled conversation.
+- **[Other agents](integrations/harnesses/README.md#cli--mcp)** · Connect over MCP or use the CLI.
+
+The GIFs below show T3 Code. [Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Watch the 30-second walkthrough](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-en.mp4)
 
 ## Drag a box and start typing
 

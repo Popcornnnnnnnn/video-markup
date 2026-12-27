@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { launchBrowser } from "./test-browser.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const outDir = path.join(root, ".verify");
@@ -10,22 +10,6 @@ const docsDir = path.join(root, "docs");
 fs.mkdirSync(outDir, { recursive: true });
 fs.mkdirSync(docsDir, { recursive: true });
 
-// Locate playwright-core from local T3 runtime or node_modules
-function findPlaywright() {
-  const runtimeDir = path.join(process.env.HOME ?? "", ".t3/runtime/versions");
-  const runtimeCandidates = fs.existsSync(runtimeDir)
-    ? fs
-        .readdirSync(runtimeDir, { withFileTypes: true })
-        .map((d) => path.join(runtimeDir, d.name, "node_modules/playwright-core"))
-    : [];
-  const candidates = [process.env.PLAYWRIGHT_CORE, ...runtimeCandidates].filter(Boolean);
-  for (const p of candidates) {
-    if (fs.existsSync(path.join(p, "index.js"))) return createRequire(import.meta.url)(p);
-  }
-  throw new Error("playwright-core not found; set PLAYWRIGHT_CORE");
-}
-
-const { chromium } = findPlaywright();
 const port = 4178;
 const server = spawn(
   "pnpm",
@@ -52,13 +36,7 @@ async function waitForServer(url, timeoutMs = 10000) {
 
 try {
   await waitForServer(`http://127.0.0.1:${port}/`);
-  const chromeExec =
-    "/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
-  const browser = await chromium.launch({
-    executablePath: fs.existsSync(chromeExec) ? chromeExec : undefined,
-    headless: true,
-    args: ["--headless=new", "--mute-audio"],
-  });
+  const browser = await launchBrowser();
 
   const cases = [
     { name: "en-dark-idle-desktop", query: "?lang=en&theme=dark&state=idle", w: 1200, h: 760 },

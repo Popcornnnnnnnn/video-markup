@@ -102,6 +102,8 @@ export interface VideoMarkupPlayerProps {
   readonly adapter?: DraftSyncAdapter | undefined;
   readonly locale?: "en" | "zh" | undefined;
   readonly crossOrigin?: "" | "anonymous" | "use-credentials" | undefined;
+  /** Covers gestures and asynchronous captures before a mark reaches the store. */
+  readonly onCapturePendingChange?: ((pending: boolean) => void) | undefined;
   readonly onExpand?: ((video: HTMLVideoElement | null) => void) | undefined;
   readonly readFile?: (() => Promise<File>) | undefined;
   readonly className?: string | undefined;
@@ -191,6 +193,17 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
   const scrub = useRef<{id:number; start:number; range:boolean} | null>(null);
   const rangeCapture = useRef<AbortController | null>(null);
   const captures = useRef(new Set<symbol>());
+  const [pendingFrames, setPendingFrames] = useState(false);
+  const [pendingNudge, setPendingNudge] = useState(false);
+  const pendingCapture = capturing || pendingFrames || pendingNudge || isDrawing || !!interval;
+  useLayoutEffect(() => {
+    props.onCapturePendingChange?.(pendingCapture);
+  }, [pendingCapture, props.onCapturePendingChange]);
+  const releaseCapture = useCallback((token: symbol) => {
+    const active = captures.current.delete(token);
+    setPendingFrames(captures.current.size > 0);
+    return active;
+  }, []);
   const generation = useRef(0);
   const stepQueue = useRef(Promise.resolve());
   const cancelled = useRef(0);
@@ -211,6 +224,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
 
   const clearPendingNudge = useCallback(() => {
     generation.current++;
+    setPendingNudge(false);
     cancelled.current++;
     if (nudgeTimerRef.current !== null) {
       window.clearTimeout(nudgeTimerRef.current);
@@ -233,6 +247,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     const cancel = () => {
       clearPendingNudge();
       captures.current.clear();
+      setPendingFrames(false);
       closeEditor();
       setSelectClip(false);
       rangeCapture.current?.abort();
@@ -397,7 +412,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       return true;
     }
     const lastCapture = [...captures.current].at(-1);
-    if (lastCapture && !redo) return captures.current.delete(lastCapture);
+    if (lastCapture && !redo) return releaseCapture(lastCapture);
     if (redo) return !!store.redo({ videoKey, adapter: props.adapter, emptyLabel, locale });
     if (liveStrokeRef.current) {
       liveStrokeRef.current = null;
@@ -423,6 +438,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     return true;
   }, [
     activeMark?.id,
+    releaseCapture,
     closeEditor,
     clearPendingNudge,
     emptyLabel,
@@ -445,6 +461,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       const revision = ++cancelled.current;
       if (nudgeTimerRef.current !== null) window.clearTimeout(nudgeTimerRef.current);
       const targetId = !move || activeMark?.range ? null : nudgingMarkIdRef.current ?? activeMark?.id;
+      setPendingNudge(!!targetId);
       stepQueue.current = stepQueue.current.then(async () => {
         if (token !== generation.current) return;
         const target = coarse
@@ -456,11 +473,16 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
         const occupied = findMarkNearTime(store.getMarks(videoKey).filter(m => !m.range), time);
         nudgingMarkIdRef.current = occupied || !targetId ? null : targetId;
         setCurrentTime(time);
-        if (!targetId || occupied || revision !== cancelled.current) return;
+        if (revision !== cancelled.current) return;
+        if (!targetId || occupied) {
+          setPendingNudge(false);
+          return;
+        }
         nudgeTimerRef.current = window.setTimeout(async () => {
           await waitForSeekSettled(video);
           if (revision !== cancelled.current) return;
           if (video.seeking) {
+            setPendingNudge(false);
             nudgingMarkIdRef.current = null;
             flashNotice(isZh ? "画面仍在定位，请重试" : "Still seeking. Try again.");
             return;
@@ -468,11 +490,15 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
           const frame = await captureVideoFrame(video, { readFile: props.readFile });
           if (revision !== cancelled.current) return;
           nudgingMarkIdRef.current = null;
+          setPendingNudge(false);
           if (frame) store.nudgeFrame({
             videoKey, markId: targetId, time, baseFrame: frame, adapter: props.adapter, emptyLabel, locale,
           });
         }, NUDGE_DEBOUNCE_MS);
-      }).catch(() => flashNotice(isZh ? "无法定位此帧" : "Frame unavailable"));
+      }).catch(() => {
+        if (revision === cancelled.current) setPendingNudge(false);
+        flashNotice(isZh ? "无法定位此帧" : "Frame unavailable");
+      });
     },
     [activeMark, closeEditor, emptyLabel, locale, props.adapter, props.readFile, store, videoKey, flashNotice, isZh],
   );
@@ -731,10 +757,11 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
     const draft = beginNote(completed);
     const token = Symbol();
     captures.current.add(token);
+    setPendingFrames(true);
     await waitForSeekSettled(video, 3000);
     if (!captures.current.has(token)) return;
     if (video.seeking || !video.paused) {
-      captures.current.delete(token);
+      releaseCapture(token);
       if (draftRef.current === draft) closeEditor();
       paintCanvas(null);
       flashNotice(isZh ? "画面仍在定位，请重试" : "Still seeking. Try again.");
@@ -749,7 +776,7 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       prepareVideoTiming(video),
       restored.current,
     ]);
-    if (!captures.current.delete(token)) return;
+    if (!releaseCapture(token)) return;
     if (!baseFrame) {
       if (draftRef.current === draft) closeEditor();
       paintCanvas(null);
@@ -1038,8 +1065,8 @@ export function VideoMarkupPlayer(props: VideoMarkupPlayerProps) {
       <div className="vm-stage">
         <video
           ref={videoRef}
-          src={props.src}
           crossOrigin={props.crossOrigin}
+          src={props.src}
           controls={!isExpanded}
           controlsList="nofullscreen"
           playsInline
