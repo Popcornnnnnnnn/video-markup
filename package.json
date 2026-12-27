@@ -1,7 +1,7 @@
 {
   "name": "video-markup",
-  "version": "0.1.0",
-  "description": "T3 Code enhancement plugin for effortless in-player video markup — click plays/pauses, drag box-selects directly on video (inline, expanded, and fullscreen), mouse Back undoes, and marked frames sync live to your chat draft.",
+  "version": "0.2.0",
+  "description": "Annotate local videos and return timestamped notes and screenshots to T3 Code, Claude Code, Codex, Antigravity and VS Code.",
   "type": "module",
   "license": "MIT",
   "author": "Weizhi Wang",
@@ -34,15 +34,25 @@
     "README.md",
     "README.en.md",
     "README.zh-CN.md",
-    "LICENSE"
+    "LICENSE",
+    "dist/review",
+    "runtime/*.mjs",
+    "!runtime/*.test.mjs",
+    "skills"
   ],
   "scripts": {
     "dev": "vite",
-    "build": "vite build && pnpm run build:lib",
+    "build": "vite build && pnpm run build:lib && pnpm run build:agent && pnpm run build:plugins",
     "build:lib": "tsc -p tsconfig.lib.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "build:review": "node scripts/build-review.mjs",
+    "build:agent": "pnpm run build:review && node scripts/build-mcp.mjs",
+    "build:plugins": "node scripts/package-plugins.mjs && node scripts/package-vscode.mjs",
+    "test:agent": "node --test runtime/*.test.mjs integrations/harnesses/*.test.mjs integrations/vscode/*.test.mjs",
+    "verify:review": "node scripts/verify-review.mjs",
+    "verify:inline": "node scripts/verify-inline.mjs"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",
@@ -57,14 +67,22 @@
     }
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "0.28.2",
     "lucide-react": "^0.511.0",
+    "playwright-core": "1.66.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "vitest": "^3.1.4"
+    "vitest": "^3.1.4",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "video-markup": "runtime/cli.mjs"
   }
 }

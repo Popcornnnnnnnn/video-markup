@@ -1,0 +1,38 @@
+{
+  "name": "video-markup",
+  "displayName": "Video Markup",
+  "description": "%description%",
+  "version": "0.2.0",
+  "publisher": "Popcornnnnnnnn",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Popcornnnnnnnn/video-markup.git"
+  },
+  "engines": { "vscode": "^1.105.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "main": "./extension.cjs",
+  "files": ["extension.cjs", "package.nls*.json", "runtime/*.mjs", "dist/review/index.html", "README.md", "LICENSE"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "videoMarkup.review", "title": "%review%", "category": "Video Markup" }
+    ],
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "videoMarkup.review",
+          "when": "resourceScheme == file && !explorerResourceIsFolder && resourceExtname =~ /^\\.(mp4|m4v|mov|webm|mkv|ogv)$/i",
+          "group": "navigation@98"
+        }
+      ]
+    },
+    "mcpServerDefinitionProviders": [
+      { "id": "videoMarkup.reviews", "label": "Video Markup" }
+    ]
+  }
+}
