@@ -82,12 +82,18 @@ interface Change {
   after: VideoMarkupMark | undefined;
 }
 
+interface MarkupHistory {
+  undo: Change[];
+  redo: Change[];
+  removedChip?: string | undefined;
+}
+
 const EMPTY_MARKS: readonly VideoMarkupMark[] = [];
 const EMPTY_BUCKETS: readonly VideoMarkupBucket[] = [];
 const buckets = new Map<string, VideoMarkupBucket>();
 const sending = new Map<string, { draftKey: string; bucket: VideoMarkupBucket }>();
 const snapshots = new Map<string | null, readonly VideoMarkupBucket[]>();
-const history = new Map<string, { undo: Change[]; redo: Change[] }>();
+const history = new Map<string, MarkupHistory>();
 const listeners = new Set<() => void>();
 const loads = new Map<string, Promise<void>>();
 const captures = new Map<string | null, number>();
@@ -807,6 +813,18 @@ function ensureDraftSubscription() {
       if (draft === prior) continue;
       const cleared = !draft || (!draft.images.length && !draft.prompt.trim());
       if (cleared) {
+        // T3 clears persisted image metadata after the last undo. The same file-only
+        // draft is still open, so its redo stack must survive that notification.
+        if (
+          draft &&
+          prior &&
+          !bucket.marks.length &&
+          !prior.images.length &&
+          !prior.prompt.trim() &&
+          draft.files.some((file) => DRAFT_VIDEO_PREFIX + file.id === bucket.videoKey)
+        ) {
+          continue;
+        }
         history.delete(key);
         if (!bucket.marks.length) continue;
         for (const mark of bucket.marks) renders.delete(mark.id);
@@ -907,9 +925,23 @@ function commitChange(
   if (threadKey) {
     writeDraft(() => {
       if (!after && before) removeImages(threadKey, before);
-      const existing = readDraft(threadKey)?.prompt ?? "";
-      const changed = syncPrompt(existing, mediaName, before, after, mode !== "note");
+      const draft = readDraft(threadKey);
+      const existing = draft?.prompt ?? "";
+      const stack = history.get(key);
+      // Restore only the standalone file reference we removed, never a stale draft.
+      let base = existing;
+      if (
+        mode === "history" &&
+        !before &&
+        !existing &&
+        stack?.removedChip &&
+        draft?.files.some((file) => DRAFT_VIDEO_PREFIX + file.id === videoKey)
+      ) {
+        base = stack.removedChip;
+      }
+      const changed = syncPrompt(base, mediaName, before, after, mode !== "note");
       const prompt = next.marks.length ? changed : withoutVideoChip(changed, threadKey, videoKey);
+      if (stack) stack.removedChip = !prompt && changed ? changed : undefined;
       if (prompt !== existing)
         useComposerDraftStore.getState().setPrompt(draftTarget(threadKey), prompt);
     });

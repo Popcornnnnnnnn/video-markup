@@ -88,7 +88,7 @@ Leave the text field, then press **⌘ Z** to undo. Add **Shift** to redo. Mouse
 
 ![Undo and redo](docs/guide/undo-en.gif)
 
-> After typing, undo first restores text. Undoing the last mark removes its draft line and screenshot. If only the video remains, redo may not restore that mark.
+> After typing, undo first restores text. Undoing the last mark removes its draft line and screenshot. Even if only the video remains, redo restores the mark, note and screenshot.
 
 </details>
 

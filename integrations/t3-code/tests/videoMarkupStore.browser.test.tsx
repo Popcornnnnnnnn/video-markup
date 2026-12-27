@@ -125,6 +125,45 @@ it("shares a frame capture across whole-frame and region comments and undoes eac
   expect(marks()[0]?.strokes[0]?.note).toBe("Crop");
 });
 
+it("keeps redo through attachment cleanup but discards it when the source video is cleared", async () => {
+  const store = useComposerDraftStore.getState();
+  const file = new File(["video"], "clip.mp4", { type: "video/mp4" });
+  const input = { ...scope, videoKey: "draft-video:original", time: 0, baseFrame };
+  store.addFiles(
+    thread,
+    [
+      {
+        type: "file",
+        id: "original",
+        name: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+        file,
+      },
+    ],
+    { appendReference: true },
+  );
+  const mark = addVideoMarkupStroke({ ...input, stroke });
+  setVideoMarkupNote({ ...input, markId: mark.id, strokeId: stroke.id, note: "Crop" });
+  await synced();
+  const original = draft()!.prompt;
+  expect(original).toContain("clip.mp4");
+  undoVideoMarkupStroke(input);
+  store.clearPersistedAttachments(thread);
+  expect(draft()?.files[0]?.file).toBe(file);
+  expect(draft()?.images).toHaveLength(0);
+  expect(draft()?.prompt).toBe("");
+  expect(redoVideoMarkupStroke(input)).not.toBeNull();
+  await synced();
+  expect(draft()?.images.map((image) => image.id)).toEqual([mark.imageId]);
+  expect(draft()?.prompt).toBe(original);
+  expect(getVideoMarks(threadKey, input.videoKey)[0]?.strokes[0]?.points).toEqual(stroke.points);
+
+  undoVideoMarkupStroke(input);
+  store.clearComposerContent(thread);
+  expect(redoVideoMarkupStroke(input)).toBeNull();
+});
+
 it("allows adding and undoing a whole-frame comment on an existing box", async () => {
   const input = { ...scope, time: 0, baseFrame };
   const box = addVideoMarkupStroke({ ...input, stroke });
