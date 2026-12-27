@@ -2,27 +2,59 @@
 
 # video-markup
 
-**A video review enhancement plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Pause to comment on a frame, drag a box and type next to it, or select a clip. Press Enter to keep watching. Screenshots and comments go into the current chat draft. You decide when to send.
+**A video review plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Drag a box around something you want to change, type a note and keep watching. T3 Code adds timestamps, screenshots and notes to your chat draft. Send them to your agent together when you’re ready.
 
-[Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Install in T3 Code](integrations/t3-code/README.md)
+[Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Watch the 30-second walkthrough](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-en.mp4) · [Install in T3 Code](integrations/t3-code/README.md)
 
-![Video player with an editable review draft](docs/preview.png)
+[![Drag a box around the sun, type “Make the sun smaller” and resume playback in T3 Code](docs/guide/box-en.gif)](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-en.mp4)
 
-## Review while watching
+## Leave your first note
 
-| Gesture | Result |
+1. **Open a video.** Click a video in a T3 Code message, or drag a file into the chat box and click its thumbnail.
+2. **Drag on the picture.** Try drawing a box around the sun. Playback pauses. As soon as you release the mouse, you can type next to the box. If space is tight, the input appears below the video.
+3. **Press Enter to keep watching.** Your note is already in the draft. Mark the next change, then close the player to see all your notes together.
+
+> Click to play or pause. Drag to draw a box. You can start without selecting a tool. Enter in a video note resumes playback and leaves the message unsent.
+
+## What do you want to change?
+
+| Scope | How to mark it | Example note |
+| --- | --- | --- |
+| One object | Drag a box around it. Hold Shift and drag on the picture to draw freehand. | Make the sun smaller. |
+| The whole frame | Pause, move the pointer over the video and click **Frame** at the top left. | Warm up the sky. |
+| Motion or timing | Click **Select clip**, then drag from start to end on the timeline. | Slow the boat down here. |
+
+![The red bar on the timeline marks the part of the sailboat animation to slow down](docs/guide/clip-en.png)
+
+A clip includes the time range and three screenshots from the start, middle and end. For a one-frame glitch, pause and use the arrow keys to find the exact frame.
+
+## Check the draft and send
+
+The three notes below use five screenshots. The box and the frame each use one, and the clip uses three. The last thumbnail is the original video.
+
+![The chat draft with five screenshots, the original video and three timestamped notes](docs/guide/draft-en.png)
+
+- **Review.** Click **Preview** above the draft to see the outgoing text, region coordinates and screenshots. Click a thumbnail to enlarge it. You can skip this step.
+- **Edit.** Click a timestamp to jump back, then click a box to edit its note. Drag the box to move it or a handle to resize it. Marks on the same frame share a screenshot. When editing text in the draft, keep the timestamp in brackets.
+- **Remove.** Click × on a preview row to remove that entry and its screenshots. The original video stays attached.
+- **Send.** Wait for screenshots to sync, then use the regular T3 Code send button. If a capture fails, click **Retry** or remove the entry. The walkthrough uses the actual plugin in a test chat. The interactive demo also simulates sending.
+
+## Undo and shortcuts
+
+Before typing, press **⌘ Z** on Mac or **Ctrl + Z** on Windows or Linux to undo a new mark. Once you’ve edited the note, undo restores text, even if you’ve cleared it. To undo the mark itself, wait for the screenshot to sync, press Esc to leave the input and then undo.
+
+Removing the last mark on a frame also removes its draft line and screenshot.
+
+| Action | Shortcut in the player |
 | --- | --- |
-| Click or Space | Play or pause. Press F for fullscreen. |
-| Pause → Frame | Comment on the entire picture without drawing. |
-| Drag on the picture | Type next to the selection as soon as you release. Hold Shift to draw freehand. |
-| Drag a box or a handle | Move or resize it. Select different regions on the same frame to edit their notes. |
-| ← / → while paused | Inspect adjacent frames. Hold Shift for 0.25-second steps or Option / Alt to move the selected frame mark. |
-| Select clip → drag on the timeline, or Shift-drag | Select a clip and attach the start, middle and end frames. |
-| Hover a marker or click a draft timestamp | Preview a mark or jump back to the original frame. |
-| ⌘ / Ctrl + Z or mouse Back | Undo a mark. Removing the last note or region on a frame also removes its screenshot. Your video stays attached. |
-| ⌘ / Ctrl + Shift + Z or mouse Forward | Redo. Undo removes a fresh mark until you start typing. Once you edit the note, undo restores text. |
+| Play or pause | Space |
+| Toggle fullscreen | F. You can still add notes in fullscreen. |
+| Select a clip | Hold Shift and drag on the annotation timeline. |
+| Step through frames | Pause and press ← or →. Hold Shift for quarter-second steps. |
+| Move a selected frame mark | Hold Option or Alt and press ← or →. |
+| Undo or redo | Mouse Back or Forward. Add Shift to the undo shortcut to redo. |
 
-Drafts show timestamps and notes. Expand the optional preview to check the outgoing notes, coordinates and screenshots. A frame note and its regions share one image. Send with the regular T3 Code button. Retry or remove a failed capture. Editable marks are saved in local IndexedDB. Keep the source video available. Frame stepping uses the video index when supported and estimates cadence otherwise.
+Leave the text input before using player shortcuts. Editable marks are saved locally. Keep the source video available to revisit them. Reloading clears undo history. If the video index is unavailable, the player estimates frame intervals.
 
 ## Install in T3 Code
 
