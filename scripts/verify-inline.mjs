@@ -37,10 +37,19 @@ try {
   const page = await browser.newPage({ viewport: { width: 1260, height: 790 } });
   page.setDefaultTimeout(12000);
   page.on("pageerror", (e) => console.error(e.message.slice(0, 180)));
+  // Give Chromium a committed host site before adding a sandboxed iframe.
+  // Both origins are fulfilled in-process, with no network or local HTTP server.
+  const hostUrl = "https://host.test/";
+  const appUrl = "https://player.test/";
+  await page.route(hostUrl, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><body>" }),
+  );
+  await page.route(appUrl, (route) => route.fulfill({ contentType: "text/html", body: html }));
+  await page.goto(hostUrl);
   await page.exposeFunction("callTool", call);
   // Minimal host surrogate. All tool calls go to the real stdio server.
   await page.evaluate(
-    ({ html, opened }) => {
+    ({ appUrl, opened }) => {
       const frame = document.createElement("iframe");
       frame.style = "width:100%;height:750px;border:none";
       frame.sandbox = "allow-scripts";
@@ -62,10 +71,10 @@ try {
         if (method === "tools/call")
           post({ id, result: await window.callTool(params.name, params.arguments) });
       };
-      frame.srcdoc = html;
+      frame.src = appUrl;
       document.body.append(frame);
     },
-    { html, opened },
+    { appUrl, opened },
   );
   const frame = page.frameLocator("iframe");
   const area = frame.locator("[data-video-markup-gesture]");
