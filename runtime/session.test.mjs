@@ -132,3 +132,13 @@ test("direct submission, cancellation and expiry each notify once and release th
   await assert.rejects(fetch(c.session.url));
   assert.deepEqual(calls, ["submitted", "cancelled", "expired"]);
 });
+
+test("editor panels have no local link and remain editable until the panel closes", async t => {
+  const { session } = await start(t, { editorPanel: true, ttlMs: 1 });
+  assert.equal(session.url, undefined);
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(session.status(), "pending");
+  assert.equal((await session.submit(payload)).images.length, 4);
+  await session.close();
+  assert.equal(session.status(), "submitted");
+});

@@ -47,7 +47,7 @@ async function review(vscode, context, createSession, uri) {
   if (!uri) return;
   if (uri.scheme !== "file") throw new Error(zh ? "请选择本机上的视频。" : "Choose a local video.");
   const html = await readFile(context.asAbsolutePath("dist/review/index.html"), "utf8");
-  const session = await createSession({ file: uri.fsPath, lang: zh ? "zh" : "en" });
+  const session = await createSession({ file: uri.fsPath, lang: zh ? "zh" : "en", editorPanel: true });
   let panel;
   try {
     panel = vscode.window.createWebviewPanel("videoMarkup.review", session.name, vscode.ViewColumn.Active, {

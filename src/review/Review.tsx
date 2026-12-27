@@ -24,7 +24,24 @@ interface ReviewProps {
   cancel: () => Promise<void>;
 }
 
-function asDataUrl(file: File) {
+// Leave ordinary frames untouched. Keep large captures within the image tool's
+// budget, with the exact same pixels shown in Preview and saved to disk.
+async function asDataUrl(file: File) {
+  if (file.size > 6 * 1024 * 1024) {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, Math.sqrt(1_200_000 / (bitmap.width * bitmap.height)));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.floor(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.floor(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw Error("Cannot resize screenshot");
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png");
+    } finally {
+      bitmap.close();
+    }
+  }
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
@@ -77,7 +94,7 @@ function SessionReview({ session, src, submit, cancel }: ReviewProps) {
     stage.current?.querySelector("video")?.pause();
     try {
       if (send) {
-        await submit({
+        const payload: ReviewPayload = {
           prompt,
           marks: marks.map(mark => ({
             time: mark.time,
@@ -90,7 +107,14 @@ function SessionReview({ session, src, submit, cancel }: ReviewProps) {
             })),
             images: markImageIds(mark).map(id => images.current.get(id)!),
           })),
-        });
+        };
+        const count = payload.marks.reduce((n, mark) => n + mark.images.length, 0);
+        if (count > 128 || new Blob([JSON.stringify(payload)]).size > 96 * 1024 * 1024) {
+          throw Error(zh
+            ? "批注超过 96 MiB 或 128 张截图。请删减部分批注，分批提交。"
+            : "Review exceeds 96 MiB or 128 images. Remove some marks and submit in batches.");
+        }
+        await submit(payload);
       } else {
         await cancel();
       }

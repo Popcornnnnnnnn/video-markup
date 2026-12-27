@@ -56,11 +56,28 @@ async function embedded() {
     const session = meta.session;
     const { id, lang } = session;
     current = id;
-    const open = (
-      <button onClick={() => void app.openLink({ url: meta.url! }).catch(fail)}>
-        {lang === "zh" ? "在浏览器打开视频" : "Open in browser"}
-      </button>
+    const url = meta.url;
+    const manual = url ? (
+      <label>
+        {lang === "zh" ? "复制本机链接到浏览器" : "Copy this local link into your browser"}
+        <input readOnly value={url} onFocus={(e) => e.target.select()} style={{ width: "100%" }} />
+      </label>
+    ) : (
+      <p>{lang === "zh" ? "请使用浏览器模式重新打开。" : "Reopen in browser mode."}</p>
     );
+    const open =
+      url && app.getHostCapabilities()?.openLinks ? (
+        <button
+          onClick={async () => {
+            const result = await app.openLink({ url }).catch(() => ({ isError: true }));
+            if (current === id && result.isError) root.render(manual);
+          }}
+        >
+          {lang === "zh" ? "在浏览器打开视频" : "Open in browser"}
+        </button>
+      ) : (
+        manual
+      );
     if (!meta.key) {
       root.render(open);
       return;

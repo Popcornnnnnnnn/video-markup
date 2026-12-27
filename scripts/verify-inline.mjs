@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { strict as assert } from "node:assert";
 import { launchBrowser } from "./test-browser.mjs";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -94,6 +94,18 @@ try {
   const image = (await call("video_review_image", { id, index: 0 })).content[0];
   assert.equal(image.type, "image");
   assert.equal(image.data, await readFile(result.images[0], "base64"));
+  // An unusually large local PNG must never disconnect other reviews.
+  await truncate(result.images[0], 8 * 1024 * 1024);
+  assert.equal((await call("video_review_image", { id, index: 0 })).structuredContent.path, result.images[0]);
+  const fallback = await call("video_review_open", { file, lang: "en", mode: "browser" });
+  await page.evaluate((params) => {
+    document
+      .querySelector("iframe")
+      .contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params }, "*");
+  }, fallback);
+  const link = frame.getByLabel("Copy this local link into your browser");
+  assert.equal(await link.inputValue(), fallback.structuredContent.url);
+  await call("video_review_cancel", { id: fallback.structuredContent.id });
   console.log("MCP App iframe → submitted review → PNG readback passed");
 } finally {
   await browser?.close();

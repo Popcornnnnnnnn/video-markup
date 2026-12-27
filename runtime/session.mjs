@@ -146,7 +146,7 @@ async function save(parent, id, video, lang, payload) {
 
 export async function createSession({
   file, lang = "zh", outDir = join(homedir(), ".local", "share", "video-markup", "reviews"),
-  ttlMs = 3_600_000, onFinish,
+  ttlMs = 3_600_000, onFinish, editorPanel = false,
 }) {
   check(typeof file === "string" && file.length, "Choose a local video");
   check(lang === "zh" || lang === "en", "Expected zh or en");
@@ -167,20 +167,25 @@ export async function createSession({
     const header = Buffer.alloc(12);
     await handle.read(header, 0, header.length, 0);
     check(isVideo(header, mime), "Unsupported video container");
-    server.listen(0, "127.0.0.1");
-    await once(server, "listening");
+    if (editorPanel) {
+      // VS Code streams its own file URI and owns the lifetime of the draft.
+      await handle.close();
+    } else {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+    }
   } catch (error) {
     await handle.close();
     throw error;
   }
   const info = { id, name: basename(video), size, mime, lang };
-  const host = "127.0.0.1:" + server.address().port;
+  const host = editorPanel ? null : "127.0.0.1:" + server.address().port;
   const origin = "http://" + host;
   let status = "pending";
   let result = null;
   let saving = null;
   let closing;
-  const timer = setTimeout(() => { void close("expired"); }, ttlMs);
+  const timer = editorPanel ? null : setTimeout(() => { void close("expired"); }, ttlMs);
   function finish(next, response) {
     status = next;
     const notify = () => onFinish?.(next, result);
@@ -209,9 +214,11 @@ export async function createSession({
     closing ??= Promise.resolve().then(async () => {
       clearTimeout(timer);
       if (saving) await saving.catch(() => {});
-      server.close();
-      server.closeAllConnections();
-      await handle.close();
+      if (!editorPanel) {
+        server.close();
+        server.closeAllConnections();
+        await handle.close();
+      }
       if (status === "pending") finish(reason);
     });
     return closing;
@@ -293,7 +300,9 @@ export async function createSession({
       json({ error: error instanceof RequestError ? error.message : "Local review unavailable" });
     }
   }
-  server.on("request", route);
-  return { ...info, url: origin + prefix, read, submit: payload => submit(payload), cancel: () => cancel(),
+  const session = { ...info, submit: payload => submit(payload), cancel: () => cancel(),
     status: () => status, result: () => result, close: () => close() };
+  if (editorPanel) return session;
+  server.on("request", route);
+  return { ...session, url: origin + prefix, read };
 }

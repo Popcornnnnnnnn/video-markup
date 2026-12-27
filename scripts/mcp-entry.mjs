@@ -29,6 +29,7 @@ const get = (id, key) => {
 };
 
 export async function serve() {
+  let disconnected = false;
   const mcp = new McpServer({ name: "video-markup", version: "0.2.0" });
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
@@ -56,7 +57,7 @@ export async function serve() {
         },
         _meta: meta,
       },
-      async ({ file, lang, mode }) => {
+      async ({ file, lang, mode }, { signal }) => {
         if ([...sessions.values()].filter(({ session }) => session.status() === "pending").length >= 16)
           throw Error("Review limit reached. Close unused reviews or start a new connection.");
         const finished = Promise.withResolvers();
@@ -69,6 +70,10 @@ export async function serve() {
             setTimeout(() => sessions.delete(session.id), 30 * 60 * 1000).unref();
           },
         });
+        if (disconnected || signal.aborted) {
+          await session.close();
+          throw Error("Review cancelled while opening");
+        }
         const { id, name, size, mime, url } = session;
         // Avoid fetching an entire large export over JSON-RPC. The local player
         // streams byte ranges and returns results through the same wait tool.
@@ -164,7 +169,10 @@ export async function serve() {
     async ({ id, index }) => {
       const path = get(id).session.result()?.images[index];
       if (!path) throw Error("No submitted screenshot at that index");
-      return { content: [{ type: "image", mimeType: "image/png", data: await readFile(path, "base64") }] };
+      const data = await readFile(path, "base64");
+      // A default stdio client closes on a message over 10 MiB.
+      if (data.length > 8 * 1024 * 1024) return reply({ path }, "Read the large screenshot locally: " + path);
+      return { content: [{ type: "image", mimeType: "image/png", data }] };
     },
   );
   mcp.registerTool(
@@ -180,6 +188,7 @@ export async function serve() {
     },
   );
   mcp.server.onclose = () => {
+    disconnected = true;
     for (const { session } of sessions.values()) void session.close();
     sessions.clear();
   };
