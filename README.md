@@ -1,73 +1,208 @@
-**English** · [简体中文](README.zh-CN.md)
+**简体中文** · [English](README.en.md)
 
 # video-markup
 
-**A video review plugin for [T3 Code](https://github.com/pingdotgg/t3code).** Drag a box around something you want to change, type a note and keep watching. T3 Code adds timestamps, screenshots and notes to your chat draft. Send them to your agent together when you’re ready.
+**[T3 Code](https://github.com/pingdotgg/t3code) 视频批注增强插件**。边看边标，时间、截图和意见自动写进对话草稿，看完一起发给 Agent。
 
-[Try the interactive demo](https://popcornnnnnnnn.github.io/video-markup/) · [Watch the 30-second walkthrough](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-en.mp4) · [Install in T3 Code](integrations/t3-code/README.md)
+[在线练习](https://popcornnnnnnnn.github.io/video-markup/?lang=zh) · [观看 30 秒录屏](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-zh.mp4) · [安装到 T3 Code](integrations/t3-code/README.zh-CN.md)
 
-[![Drag a box around the sun, type “Make the sun smaller” and resume playback in T3 Code](docs/guide/box-en.gif)](https://popcornnnnnnnn.github.io/video-markup/guide/walkthrough-en.mp4)
+## 框住想改的地方，松手就写
 
-## Leave your first note
+点开聊天里的视频，直接拖框。松手后光标自动就位，按 **Enter** 继续播放，消息还在草稿里。
 
-1. **Open a video.** Click a video in a T3 Code message, or drag a file into the chat box and click its thumbnail.
-2. **Drag on the picture.** Try drawing a box around the sun. Playback pauses. As soon as you release the mouse, you can type next to the box. If space is tight, the input appears below the video.
-3. **Press Enter to keep watching.** Your note is already in the draft. Mark the next change, then close the player to see all your notes together.
+![框住太阳，输入「把太阳缩小一点」，按回车继续看](docs/guide/box-zh.gif)
 
-> Click to play or pause. Drag to draw a box. You can start without selecting a tool. Enter in a video note resumes playback and leaves the message unsent.
+## 想改整幅画面，就批注这一帧
 
-## What do you want to change?
+暂停，点左上角的「批注此帧」，直接写「天空再暖一点」。
 
-| Scope | How to mark it | Example note |
-| --- | --- | --- |
-| One object | Drag a box around it. Hold Shift and drag on the picture to draw freehand. | Make the sun smaller. |
-| The whole frame | Pause, move the pointer over the video and click **Frame** at the top left. | Warm up the sky. |
-| Motion or timing | Click **Select clip**, then drag from start to end on the timeline. | Slow the boat down here. |
+![批注整帧](docs/guide/frame-zh.gif)
 
-![The red bar on the timeline marks the part of the sailboat animation to slow down](docs/guide/clip-en.png)
+## 想改一段，就拖进度条
 
-A clip includes the time range and three screenshots from the start, middle and end. For a one-frame glitch, pause and use the arrow keys to find the exact frame.
+点「选片段」，在进度条上从起点拖到终点。也可以直接按住 **Shift** 拖进度条。
 
-## Check the draft and send
+![拖选帆船需要减速的时间段](docs/guide/clip-zh.gif)
 
-The three notes below use five screenshots. The box and the frame each use one, and the clip uses three. The last thumbnail is the original video.
+## 看完，回到对话框
 
-![The chat draft with five screenshots, the original video and three timestamped notes](docs/guide/draft-en.png)
+关掉播放器，三条意见都在草稿里。可以继续改，也可以直接发送。
 
-- **Review.** Click **Preview** above the draft to see the outgoing text, region coordinates and screenshots. Click a thumbnail to enlarge it. You can skip this step.
-- **Edit.** Click a timestamp to jump back, then click a box to edit its note. Drag the box to move it or a handle to resize it. Marks on the same frame share a screenshot. When editing text in the draft, keep the timestamp in brackets.
-- **Remove.** Click × on a preview row to remove that entry and its screenshots. The original video stays attached.
-- **Send.** Wait for screenshots to sync, then use the regular T3 Code send button. If a capture fails, click **Retry** or remove the entry. The walkthrough uses the actual plugin in a test chat. The interactive demo also simulates sending.
+![回到草稿查看局部、整帧和片段批注](docs/guide/draft-zh.gif)
 
-## Undo and shortcuts
+## 更多操作 · 点开看动图
 
-Before typing, press **⌘ Z** on Mac or **Ctrl + Z** on Windows or Linux to undo a new mark. Once you’ve edited the note, undo restores text, even if you’ve cleared it. To undo the mark itself, wait for the screenshot to sync, press Esc to leave the input and then undo.
+### 画面上怎么标
 
-Removing the last mark on a frame also removes its draft line and screenshot.
+<details>
+<summary>手绘圈选</summary>
 
-| Action | Shortcut in the player |
-| --- | --- |
-| Play or pause | Space |
-| Toggle fullscreen | F. You can still add notes in fullscreen. |
-| Select a clip | Hold Shift and drag on the annotation timeline. |
-| Step through frames | Pause and press ← or →. Hold Shift for quarter-second steps. |
-| Move a selected frame mark | Hold Option or Alt and press ← or →. |
-| Undo or redo | Mouse Back or Forward. Add Shift to the undo shortcut to redo. |
+按住 **Shift** 在画面上拖动，圈出不规则的区域。
 
-Leave the text input before using player shortcuts. Editable marks are saved locally. Keep the source video available to revisit them. Reloading clears undo history. If the video index is unavailable, the player estimates frame intervals.
+![手绘圈选](docs/guide/pen-zh.gif)
 
-## Install in T3 Code
+</details>
 
-This community plugin uses T3 Code Desktop’s Custom Frontend feature. See the [compatible revision, build and rollback instructions](integrations/t3-code/README.md). From this repository, check for conflicts and apply the plugin.
+<details>
+<summary>同一帧写多条意见</summary>
+
+框完太阳，再框帆船。点哪个框就改哪条意见，同一帧共用一张截图。
+
+![同一帧写多条意见](docs/guide/multi-zh.gif)
+
+</details>
+
+<details>
+<summary>全屏批注</summary>
+
+点全屏按钮或按 **F**，照常拖框、写意见，按 **Esc** 退出全屏。
+
+![全屏批注](docs/guide/fullscreen-zh.gif)
+
+</details>
+
+### 怎么调整标记
+
+<details>
+<summary>移动选框</summary>
+
+按住框内任意位置，把框拖到目标上。
+
+![移动选框](docs/guide/move-zh.gif)
+
+</details>
+
+<details>
+<summary>缩放选框</summary>
+
+拖动角上的控制点，调整选框大小。
+
+![缩放选框](docs/guide/resize-zh.gif)
+
+</details>
+
+<details>
+<summary>撤销和重做</summary>
+
+退出文字输入后，按 **⌘ Z** 撤销，加按 **Shift** 重做。也可以用鼠标后退键和前进键。Windows 和 Linux 用 **Ctrl** 替代 **⌘**。
+
+![撤销和重做](docs/guide/undo-zh.gif)
+
+> 编辑过文字后，撤销会优先恢复文字。撤掉最后一条批注时，草稿行和截图也会消失。若只剩原视频，重做可能无法恢复这条批注。
+
+</details>
+
+<details>
+<summary>把批注移到相邻帧</summary>
+
+选中单帧批注，退出文字输入，按 **Option / Alt + ← 或 →**。留意下方时间戳的变化。
+
+![把批注移到相邻帧](docs/guide/nudge-zh.gif)
+
+</details>
+
+### 怎么看得更仔细
+
+<details>
+<summary>逐帧查看</summary>
+
+暂停后按 **←** 或 **→**。按住 **Shift** 每次跳约 0.25 秒。读不到视频索引时，播放器会估算帧间隔。
+
+![逐帧查看](docs/guide/step-zh.gif)
+
+</details>
+
+<details>
+<summary>切换播放速度</summary>
+
+点进度条右边的 **1×**，继续点可循环切换倍速。
+
+![切换播放速度](docs/guide/speed-zh.gif)
+
+</details>
+
+<details>
+<summary>悬停预览</summary>
+
+把鼠标移到进度条的红点或红条上，先看缩略图和意见。
+
+![悬停预览](docs/guide/hover-zh.gif)
+
+</details>
+
+<details>
+<summary>跳到上一处或下一处</summary>
+
+点批注序号两侧的箭头，逐条回看。
+
+![跳到上一处或下一处](docs/guide/stepper-zh.gif)
+
+</details>
+
+### 发送前怎么检查
+
+<details>
+<summary>从草稿跳回原画面</summary>
+
+点草稿上方的时间戳，就能回到对应画面继续改。请保留原视频。
+
+![从草稿跳回原画面](docs/guide/jump-zh.gif)
+
+</details>
+
+<details>
+<summary>核对 Agent 会收到什么</summary>
+
+点「核对」，查看时间、区域坐标和截图。片段会带上首、中、尾三张图。
+
+![核对 Agent 会收到什么](docs/guide/review-zh.gif)
+
+</details>
+
+<details>
+<summary>放大截图</summary>
+
+点核对区的缩略图看大图，按 **Esc** 返回。
+
+![放大截图](docs/guide/zoom-zh.gif)
+
+</details>
+
+<details>
+<summary>删除一条批注</summary>
+
+点核对区该行末尾的 **×**，对应文字和截图一起移除，原视频保留。
+
+![删除一条批注](docs/guide/remove-zh.gif)
+
+</details>
+
+<details>
+<summary>一次发送全部意见</summary>
+
+等截图同步完成，点对话框的发送按钮。截图失败时，点「重试」或移除该条。
+
+![一次发送全部意见](docs/guide/send-zh.gif)
+
+</details>
+
+演示使用真实插件和模拟对话。[在线练习](https://popcornnnnnnnn.github.io/video-markup/?lang=zh)也只模拟发送。
+
+<details>
+<summary>安装、独立组件和本地开发</summary>
+
+## 安装到 T3 Code
+
+这是社区维护的 Custom Frontend 插件。请先查看[兼容版本、构建及还原步骤](integrations/t3-code/README.zh-CN.md)。在本仓库根目录运行以下命令，安装器会检查冲突并应用补丁。
 
 ```bash
 ./integrations/t3-code/install.sh --check /path/to/t3code
 ./integrations/t3-code/install.sh /path/to/t3code
 ```
 
-## Standalone React / Web Usage
+## 独立 React / Web 组件用法
 
-Pass a unique `persistenceKey` per draft and video to opt into local restoration. The standalone `onSyncPromptLine` adapter below includes coordinates. Return `false` or reject the attachment promise to report a failed sync. The demo simulates sending locally.
+独立组件可选传入每份草稿、每个视频唯一的 `persistenceKey` 开启本地恢复。示例中的 `onSyncPromptLine` 保留完整坐标。附件回调返回 `false` 或拒绝 Promise 表示同步失败。在线演示只模拟发送。
 
 ```tsx
 import { VideoMarkupPlayer, VideoMarkupStore, syncPromptLine } from "video-markup";
@@ -77,33 +212,34 @@ const store = new VideoMarkupStore();
 <VideoMarkupPlayer
   src="/demo.mp4"
   name="demo.mp4"
+  locale="zh"
   store={store}
   adapter={{
     onUpsertImage: (imageId, pngFile, mark) => {
-      // Attach or replace in-place in your composer
+      // 原位新增或替换输入框草稿图片
     },
     onRemoveImage: (imageId) => {
-      // Remove if undone to empty or deleted
+      // 撤销清空或删除时同步移除
     },
     onSyncPromptLine: (update) => {
-      // Per-line anchor sync preserves manual edits to other lines
+      // 单行锚点同步：仅改对应行，保留用户手动编辑的其他行
       setPrompt((p) => syncPromptLine(p, update));
     },
   }}
 />
 ```
 
-## Development & Interactive Demo
+## 本地开发与交互演示
 
 ```bash
 pnpm install
-pnpm dev        # Interactive demo with simulated T3 Code live bidirectional draft sync
-pnpm typecheck  # Strict TypeScript check
-pnpm test       # Unit tests
-pnpm build      # Build demo + library declarations
-pnpm verify     # Headless Chromium visual + interactive audit (EN/ZH, light/dark, desktop/mobile)
+pnpm dev        # 启动交互式 Demo（含模拟 T3 Code 实时双向草稿同步）
+pnpm typecheck  # 严格 TypeScript 类型检查
+pnpm test       # 单元测试
+pnpm build      # 构建 Demo 与库声明文件
+pnpm verify     # Headless Chromium 多状态/中英/深浅/桌面+移动端与交互自检
 ```
 
-## License
+</details>
 
 [MIT](LICENSE)
