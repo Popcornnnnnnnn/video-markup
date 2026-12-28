@@ -5,7 +5,7 @@
 **边看视频，边告诉 Agent 哪里要改。** 框住一个区域、批注整帧或选一段时间，播放器会把修改意见、时间和截图整理在一起。
 
 - **[T3 Code 增强插件](integrations/t3-code/README.zh-CN.md)** · 在聊天里直接标，批注实时写进草稿，看完一起发。
-- **[Claude Code、Codex、Antigravity](integrations/harnesses/README.md)** · 安装后在新对话里说「打开刚生成的视频，我要批注」。在支持内嵌的客户端或本机浏览器里标完，点「核对」看看文字和截图，再点「提交批注」交给当前 Agent。
+- **[Claude Code、Codex、Antigravity](integrations/harnesses/README.md)** · 安装后在新对话里说「打开刚生成的视频，我要批注」。优先在应用内批注，终端会给出本机链接。点「核对」看看文字和截图，再点「提交批注」交给当前 Agent。
 - **[VS Code / Copilot](integrations/vscode/README.md)** · 右键视频选「批注视频」，保存后可复制给 Copilot。也能从支持 MCP 的对话发起。
 - **[其他 Agent](integrations/harnesses/README.md#cli--mcp)** · 用通用命令行或 MCP 接入。
 

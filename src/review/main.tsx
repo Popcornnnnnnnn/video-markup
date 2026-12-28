@@ -43,13 +43,22 @@ function vscode(host: LocalHost) {
 }
 
 async function embedded() {
-  const app = new App({ name: "video-markup", version: "0.2.0" }, {});
+  const app = new App({ name: "video-markup", version: "0.2.1" }, {});
   let current = "";
   let media = "";
   app.ontoolresult = async (result) => {
     const meta = result._meta as { session?: Session; key?: string; url?: string } | undefined;
     if (!meta?.session) {
-      if (!current) fail(Error("Review unavailable. Reopen in browser mode. 请使用浏览器模式重新打开。"));
+      if (!current && result.structuredContent?.status === "choose_video") {
+        root.render(
+          <p>
+            {navigator.language.startsWith("zh")
+              ? "在对话里告诉 Agent 想批注哪个视频，播放器会在这里打开。"
+              : "Ask your agent to review a local video. The player will open here."}
+          </p>,
+        );
+      } else if (!current)
+        fail(Error("Review unavailable. Reopen in browser mode. 请使用浏览器模式重新打开。"));
       return;
     }
     if (meta.session.id === current) return;
@@ -59,7 +68,7 @@ async function embedded() {
     const url = meta.url;
     const manual = url ? (
       <label>
-        {lang === "zh" ? "复制本机链接到浏览器" : "Copy this local link into your browser"}
+        {lang === "zh" ? "复制本机链接到内置浏览器" : "Copy this local link into the built-in browser"}
         <input readOnly value={url} onFocus={(e) => e.target.select()} style={{ width: "100%" }} />
       </label>
     ) : (
@@ -79,7 +88,7 @@ async function embedded() {
         manual
       );
     if (!meta.key) {
-      root.render(open);
+      root.render(result.structuredContent?.mode === "in_app" ? manual : open);
       return;
     }
     async function call(name: string, args: Record<string, unknown>) {

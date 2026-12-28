@@ -28,9 +28,17 @@ const get = (id, key) => {
   return entry;
 };
 
-export async function serve() {
+// A plugin can ask its host to display a URL. The stdio server itself can
+// launch only an external application, so leave navigation to the host.
+const panes = {
+  codex: "Codex desktop's visible in-app Browser tab (iab)",
+  claude: "Claude Desktop's built-in Browser pane in the Code tab",
+  antigravity: "Antigravity App's built-in Browser in the side panel",
+};
+
+export async function serve(host) {
   let disconnected = false;
-  const mcp = new McpServer({ name: "video-markup", version: "0.2.0" });
+  const mcp = new McpServer({ name: "video-markup", version: "0.2.1" });
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
       {
@@ -44,20 +52,27 @@ export async function serve() {
   mcp.server.oninitialized = () => {
     const ui = getUiCapability(mcp.server.getClientCapabilities());
     const canRender = !!ui && (!ui.mimeTypes || ui.mimeTypes.includes(RESOURCE_MIME_TYPE));
+    const sidePanel = canRender && host === "antigravity";
     const meta = canRender ? { ui: { resourceUri: uri } } : {};
+    if (sidePanel) {
+      meta["com.google.antigravity/ui"] = { entrypoints: [{ type: "aux_pane", title: "Video Markup" }] };
+    }
+    const videoPath = z.string().refine(isAbsolute, "Expected an absolute file path");
     mcp.registerTool(
       "video_review_open",
       {
         description:
-          "Start a human review of a user-selected local video. Use video_review_wait with the returned id. Never submit for the user.",
+          "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. Follow the returned display instruction before video_review_wait. Never submit for the user.",
         inputSchema: {
-          file: z.string().refine(isAbsolute, "Expected an absolute file path"),
+          file: sidePanel ? videoPath.optional() : videoPath,
           lang: z.enum(["zh", "en"]).default("zh"),
           mode: z.enum(["auto", "inline", "browser"]).default("auto"),
         },
         _meta: meta,
       },
       async ({ file, lang, mode }, { signal }) => {
+        // Manual launches from Antigravity's Plugins menu have no file argument.
+        if (!file) return reply({ status: "choose_video" }, "Ask the user which local video to review.");
         if ([...sessions.values()].filter(({ session }) => session.status() === "pending").length >= 16)
           throw Error("Review limit reached. Close unused reviews or start a new connection.");
         const finished = Promise.withResolvers();
@@ -80,11 +95,16 @@ export async function serve() {
         const inline = canRender && mode !== "browser" && size <= 24 * 1024 * 1024;
         const key = inline ? randomUUID() : null;
         sessions.set(id, { session, key, finished: finished.promise });
-        const opened = !inline && process.env.VIDEO_MARKUP_NO_OPEN !== "1" && (await openBrowser(url));
+        const inApp = !inline && host && mode !== "browser";
+        const opened =
+          !inline && !inApp && process.env.VIDEO_MARKUP_NO_OPEN !== "1" && (await openBrowser(url));
         const data = {
           id,
           status: "pending",
-          mode: inline ? "inline" : "browser",
+          mode: inline ? "inline" : inApp ? "in_app" : "browser",
+          ...(inApp && {
+            display: `Open the exact url in ${panes[host]} now, then wait for the human. If unavailable, show a clickable private link in this conversation. Never launch an external browser automatically or interact with the review.`,
+          }),
           opened,
           ...(!inline && { url }),
         };

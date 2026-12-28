@@ -4,7 +4,11 @@
 
 用本机 Node.js 22 或更高版本。从仓库根目录运行一次构建，然后任选一个客户端安装。请保留构建目录，尤其是隐藏的市场清单。安装后新开一个会话，输入「打开刚生成的视频，我要批注」。框选后直接输入，按 Enter 继续看，点「提交」才把意见交回当前会话。
 
-如果客户端支持 MCP Apps，24 MiB 以内的视频会直接在对话中打开。其他情况会打开本机浏览器。请保持会话连接，未提交的批注会在一小时后过期。单张截图超过 6 MiB 时会缩小，核对页显示的就是提交版本。每次最多 128 张截图，提交内容总计最多 96 MiB。以下安装命令只在本机生效。
+- **Antigravity App** 支持 MCP Apps 时，24 MiB 以内的视频在 Video Markup 侧栏打开。较大的视频由 Agent 在内置浏览器里打开，可以直接跳到后半段。
+- **Codex 桌面版、Claude Code 桌面版** 优先使用客户端提供的交互视图。没有该视图时，插件会让 Agent 在当前窗口的内置浏览器打开播放器。Claude Code 使用桌面应用 Code 页的 Browser 面板。
+- **终端或内置浏览器受限时**，对话里会给出本机链接。可以把完整链接粘贴到同一台电脑的应用内浏览器。只有明确要求外部浏览器时，插件才会唤起系统浏览器。
+
+请保持会话连接，未提交的批注会在一小时后过期。单张截图超过 6 MiB 时会缩小，核对页显示的就是提交版本。每次最多 128 张截图，提交内容总计最多 96 MiB。以下安装命令只在本机生效。
 
 ## Build · 构建
 
@@ -45,7 +49,11 @@ agy plugin install "$PWD/dist/plugins/antigravity"
 
 Use Node.js 22+ on the same machine as the video. From the repository root, build once and choose the install commands above for your client. Keep the generated marketplace directory, including hidden files. In a new session, ask “Open the latest video so I can mark it up.” Draw a box, type a note and press Enter to resume. Submit the reviewed draft to return the notes and screenshots to the conversation.
 
-Each plugin bundles the same skill, MCP server and player. Clients with MCP Apps show videos up to 24 MiB inline. Other reviews open in a local browser. Stay connected and submit within one hour. Individual screenshots over 6 MiB are resized before preview. Each submission supports up to 128 screenshots and a total payload of 96 MiB. The commands above install plugins locally.
+- **Antigravity App** opens videos up to 24 MiB in the Video Markup side panel when MCP Apps are available. For larger files the agent can stream the review in the built-in browser.
+- **Codex desktop and Claude Code desktop** use an embedded view where supported. Otherwise the plugin asks your agent to open the player in the app's built-in browser. In Claude Desktop this is the Browser pane of the Code tab.
+- **Terminal or restricted browser** sessions get a private link. Paste the entire URL into an in-app browser on the same computer. The plugins only launch the system browser on explicit request.
+
+Stay connected and submit within one hour. Individual screenshots over 6 MiB are resized before preview. Each submission supports up to 128 screenshots and a total payload of 96 MiB. The commands above install plugins locally.
 
 ## Verify · 检查安装
 
@@ -77,8 +85,8 @@ node runtime/cli.mjs mcp
 ```
 
 - **CLI** · 可用 `--lang en` 切换为英文，`--no-open` 只打印本机链接，`--out <目录>` 指定保存位置。保持命令运行，提交或取消后从 stdout 读取 JSON。默认保存到 `~/.local/share/video-markup/reviews/<id>/`，包含 Markdown、JSON 和 PNG。取消不生成批注文件。
-- **MCP** · 在客户端里将命令设为 `node`，两个参数依次为构建后 `runtime/cli.mjs` 的绝对路径和 `mcp`。可配合 [Skill](../../skills/video-markup/SKILL.md)。会话链接仅限本机使用，请勿分享。提交后 Agent 可以读取意见和截图，使用远程模型时请留意发送内容。
+- **MCP** · 在客户端里将命令设为 `node`，两个参数依次为构建后 `runtime/cli.mjs` 的绝对路径和 `mcp`。未指定 `--host` 的通用 MCP 服务在无法内嵌时默认启动系统浏览器。设置环境变量 `VIDEO_MARKUP_NO_OPEN=1` 可改为只返回链接。可配合 [Skill](../../skills/video-markup/SKILL.md)。会话链接仅限本机使用，请勿分享。提交后 Agent 可以读取意见和截图，使用远程模型时请留意发送内容。
 
 Use `--lang en` for English, `--no-open` for a local link on stderr, or `--out <directory>` for a custom output folder. Keep the process running until stdout returns the submitted or cancelled JSON result. Submitted reviews include Markdown, JSON and PNG files under `~/.local/share/video-markup/reviews/<id>/` by default. Cancelling leaves no review files.
 
-For MCP, configure `node` with the absolute path to the built `runtime/cli.mjs` and `mcp` as separate arguments. The [skill](../../skills/video-markup/SKILL.md) explains how to use the tools. Keep the local link private. The calling agent can read submitted notes and screenshots, which may be sent to its model provider.
+For MCP, configure `node` with the absolute path to the built `runtime/cli.mjs` and `mcp` as separate arguments. Without `--host`, the generic MCP server opens the system browser when it cannot embed the player. Set `VIDEO_MARKUP_NO_OPEN=1` to return just the link instead. The [skill](../../skills/video-markup/SKILL.md) explains how to use the tools. Keep the local link private. The calling agent can read submitted notes and screenshots, which may be sent to its model provider.
