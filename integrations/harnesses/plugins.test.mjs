@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const plugins = resolve(import.meta.dirname, "../../dist/plugins");
+const file = resolve(import.meta.dirname, "../../src/demo/sample.mp4");
 const json = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 test("local marketplaces point at the bundled plugin folders", () => {
@@ -37,11 +38,16 @@ for (const [host, config, variable] of [
     assert.match(player, /<script>/);
     const [server] = Object.values(json(join(dir, config)).mcpServers);
     assert.equal(server.command, "node");
-    assert.deepEqual(server.args, ["${" + variable + "}/runtime/cli.mjs", "mcp"]);
+    assert.deepEqual(server.args, ["${" + variable + "}/runtime/cli.mjs", "mcp", "--host", host]);
     const args = server.args.map((arg) => arg.replace("${" + variable + "}", dir));
+    // Even on a machine with a desktop, an auto review must not launch another app.
+    const marker = join(dir, "external");
+    for (const executable of ["open", "xdg-open"]) {
+      writeFileSync(join(dir, executable), '#!/bin/sh\n: > "$HOME/external"\n', {mode: 0o755});
+    }
     const client = new Client({ name: "plugin-test", version: "1.0.0" });
     try {
-      await client.connect(new StdioClientTransport({ command: process.execPath, args, cwd: tmpdir() }));
+      await client.connect(new StdioClientTransport({ command: process.execPath, args, cwd: tmpdir(), env: { HOME: dir, PATH: dir } }));
       const inventory = await client.listTools();
       const names = inventory.tools.map((tool) => tool.name);
       assert.ok(names.includes("video_review_open"));
@@ -50,6 +56,13 @@ for (const [host, config, variable] of [
       assert.ok(names.includes("video_review_cancel"));
       const resource = await client.readResource({ uri: "ui://video-markup/review.html" });
       assert.equal(resource.contents[0].text, player);
+      const review = (await client.callTool({name:"video_review_open", arguments:{file}})).structuredContent;
+      assert.equal(review.mode, "in_app");
+      assert.equal(review.opened, false);
+      assert.match(review.display, new RegExp(host, "i"));
+      assert.equal(existsSync(marker), false);
+      assert.equal((await (await fetch(review.url + "session")).json()).id, review.id);
+      await client.callTool({name:"video_review_cancel", arguments:{id:review.id}});
     } finally {
       await client.close();
     }
@@ -63,14 +76,13 @@ test("a text-only agent receives no draft or images before the user submits", as
   const call = (name, args) => client.callTool({ name, arguments: args });
   try {
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [join(plugins, "codex/runtime/cli.mjs"), "mcp"],
+      command: process.execPath, args: [join(plugins, "codex/runtime/cli.mjs"), "mcp", "--host", "codex"],
       env: { HOME: home, USERPROFILE: home, VIDEO_MARKUP_NO_OPEN: "1" },
     }));
     const { tools } = await client.listTools();
     assert.ok(!tools.some(tool => ["video_review_chunk", "video_review_finish"].includes(tool.name)));
-    const file = resolve(import.meta.dirname, "../../src/demo/sample.mp4");
     const { id, url, mode } = (await call("video_review_open", { file })).structuredContent;
-    assert.equal(mode, "browser");
+    assert.equal(mode, "in_app");
     assert.deepEqual((await call("video_review_wait", { id, timeoutMs: 0 })).structuredContent,
       { id, status: "pending" });
     assert.equal((await call("video_review_image", { id, index: 0 })).isError, true);
@@ -88,6 +100,35 @@ test("a text-only agent receives no draft or images before the user submits", as
     await call("video_review_cancel", { id: next.id });
     assert.deepEqual((await call("video_review_wait", { id: next.id })).structuredContent,
       { id: next.id, status: "cancelled" });
+  } finally {
+    await client.close();
+  }
+});
+
+
+test("Antigravity handles manual launches and streams large reviews in the built-in browser", async t => {
+  const home = mkdtempSync(join(tmpdir(), "video-panel-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const longVideo = join(home, "long.mp4");
+  cpSync(file, longVideo);
+  truncateSync(longVideo, 24 * 1024 * 1024 + 1);
+  const client = new Client({ name: "antigravity-test", version: "1" }, {
+    capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } },
+  });
+  const call = async args => (await client.callTool({ name: "video_review_open", arguments: args })).structuredContent;
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [join(plugins, "antigravity/runtime/cli.mjs"), "mcp", "--host", "antigravity"],
+      env: { HOME: home, PATH: home },
+    }));
+    assert.equal((await call({})).status, "choose_video");
+    const review = await call({ file: longVideo });
+    assert.equal(review.mode, "in_app");
+    assert.equal(review.opened, false);
+    const response = await fetch(review.url+"video", { headers: { range: "bytes=0-63" } });
+    assert.equal(response.status, 206);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(file).subarray(0,64));
+    await client.callTool({name:"video_review_cancel", arguments:{id:review.id}});
   } finally {
     await client.close();
   }

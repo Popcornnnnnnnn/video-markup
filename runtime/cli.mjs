@@ -6,7 +6,7 @@ import { openBrowser } from "./browser.mjs";
 const help = `video-markup · Review a local video with your agent
 
   video-markup review <file> [--lang zh|en] [--out <directory>] [--no-open]
-  video-markup mcp
+  video-markup mcp [--host codex|claude|antigravity]
 
 Review opens a private local page. The link is written to stderr.
 Submit to save Markdown, JSON and screenshots and print one JSON result to stdout.
@@ -17,6 +17,7 @@ async function run() {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: {
+      host: { type: "string" },
       help: { type: "boolean", short: "h" },
       lang: { type: "string", default: "zh" },
       out: { type: "string" },
@@ -25,9 +26,15 @@ async function run() {
   });
   const [command, input] = positionals;
   if (!command || values.help) return console.log(help);
+  if (
+    values.host !== undefined &&
+    (command !== "mcp" || !["codex", "claude", "antigravity"].includes(values.host))
+  ) {
+    throw Error(help);
+  }
   if (command === "mcp" && !input) {
     const { serve } = await import("./mcp.mjs");
-    return serve();
+    return serve(values.host);
   }
   if (command !== "review" || !input || positionals.length !== 2 || !["zh", "en"].includes(values.lang)) {
     throw new Error(help);

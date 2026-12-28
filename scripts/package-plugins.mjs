@@ -28,8 +28,8 @@ function json(path, data) {
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
 }
 
-function server(variable) {
-  return { command: "node", args: ["${" + variable + "}/runtime/cli.mjs", "mcp"] };
+function server(variable, host) {
+  return { command: "node", args: ["${" + variable + "}/runtime/cli.mjs", "mcp", "--host", host] };
 }
 
 for (const host of ["claude", "codex", "antigravity"]) {
@@ -51,7 +51,7 @@ for (const host of ["claude", "codex", "antigravity"]) {
       ...manifest,
       network: { hosts: ["127.0.0.1"] },
     });
-    json(join(dir, ".mcp.json"), { mcpServers: { review: server("CLAUDE_PLUGIN_ROOT") } });
+    json(join(dir, ".mcp.json"), { mcpServers: { review: server("CLAUDE_PLUGIN_ROOT", host) } });
     json(join(out, ".claude-plugin/marketplace.json"), {
       name: marketplace,
       owner: manifest.author,
@@ -66,7 +66,7 @@ for (const host of ["claude", "codex", "antigravity"]) {
     });
     json(join(dir, "mcp.json"), {
       $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
-      mcpServers: { "video-markup": { type: "stdio", ...server("PLUGIN_ROOT") } },
+      mcpServers: { "video-markup": { type: "stdio", ...server("PLUGIN_ROOT", host) } },
     });
     json(join(out, ".agents/plugins/marketplace.json"), {
       name: marketplace,
@@ -86,6 +86,6 @@ for (const host of ["claude", "codex", "antigravity"]) {
       logo: icon,
       suggestedPrompts: ["Open my latest video export so I can mark the changes I want."],
     });
-    json(join(dir, "mcp_config.json"), { mcpServers: { review: server("PLUGIN_ROOT") } });
+    json(join(dir, "mcp_config.json"), { mcpServers: { review: server("PLUGIN_ROOT", host) } });
   }
 }

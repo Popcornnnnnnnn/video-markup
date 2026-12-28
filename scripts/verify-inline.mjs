@@ -20,12 +20,14 @@ try {
   await client.connect(
     new StdioClientTransport({
       command: process.execPath,
-      args: [resolve("runtime/cli.mjs"), "mcp"],
+      args: [resolve("runtime/cli.mjs"), "mcp", "--host", "antigravity"],
       env: { ...process.env, HOME: home, USERPROFILE: home, VIDEO_MARKUP_NO_OPEN: "1" },
     }),
   );
   const tools = (await client.listTools()).tools;
-  const uri = tools.find((t) => t.name === "video_review_open")._meta.ui.resourceUri;
+  const meta = tools.find((t) => t.name === "video_review_open")._meta;
+  assert.equal(meta["com.google.antigravity/ui"].entrypoints[0].type, "aux_pane");
+  const uri = meta.ui.resourceUri;
   const call = (name, args) => client.callTool({ name, arguments: args });
   const file = resolve(process.env.VIDEO_MARKUP_SAMPLE || "src/demo/sample.mp4");
   const opened = await call("video_review_open", { file, lang: "zh" });
@@ -112,7 +114,7 @@ try {
       .querySelector("iframe")
       .contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params }, "*");
   }, fallback);
-  const link = frame.getByLabel("Copy this local link into your browser");
+  const link = frame.getByLabel("Copy this local link into the built-in browser");
   assert.equal(await link.inputValue(), fallback.structuredContent.url);
   await call("video_review_cancel", { id: fallback.structuredContent.id });
   console.log("MCP App iframe → submitted review → PNG readback passed");
