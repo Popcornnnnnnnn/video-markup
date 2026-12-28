@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { strict as assert } from "node:assert";
 import { launchBrowser } from "./test-browser.mjs";
-import { mkdir, mkdtemp, readFile, realpath, rm, truncate } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
@@ -30,6 +30,7 @@ try {
   const uri = meta.ui.resourceUri;
   const call = (name, args) => client.callTool({ name, arguments: args });
   const file = resolve(process.env.VIDEO_MARKUP_SAMPLE || "src/demo/sample.mp4");
+  const manual = await call("video_review_open", {});
   const opened = await call("video_review_open", { file, lang: "zh" });
   const { id, mode } = opened.structuredContent;
   assert.equal(mode, "inline");
@@ -51,7 +52,7 @@ try {
   await page.exposeFunction("callTool", call);
   // Minimal host surrogate. All tool calls go to the real stdio server.
   await page.evaluate(
-    ({ appUrl, opened }) => {
+    ({ appUrl, manual }) => {
       const frame = document.createElement("iframe");
       frame.style = "width:100%;height:750px;border:none";
       frame.sandbox = "allow-scripts";
@@ -69,16 +70,24 @@ try {
             },
           });
         if (method === "ui/notifications/initialized")
-          post({ method: "ui/notifications/tool-result", params: opened });
+          post({ method: "ui/notifications/tool-result", params: manual });
         if (method === "tools/call")
           post({ id, result: await window.callTool(params.name, params.arguments) });
       };
       frame.src = appUrl;
       document.body.append(frame);
     },
-    { appUrl, opened },
+    { appUrl, manual },
   );
   const frame = page.frameLocator("iframe");
+  const showResult = (result) =>
+    page.evaluate((params) => {
+      document
+        .querySelector("iframe")
+        .contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params }, "*");
+    }, result);
+  await frame.getByText(/Ask your agent|告诉 Agent/).waitFor();
+  await showResult(opened);
   const area = frame.locator("[data-video-markup-gesture]");
   await area.hover();
   await frame.locator("video").evaluate(async (v) => {
@@ -108,15 +117,21 @@ try {
   // An unusually large local PNG must never disconnect other reviews.
   await truncate(result.images[0], 8 * 1024 * 1024);
   assert.equal((await call("video_review_image", { id, index: 0 })).structuredContent.path, result.images[0]);
-  const fallback = await call("video_review_open", { file, lang: "en", mode: "browser" });
-  await page.evaluate((params) => {
-    document
-      .querySelector("iframe")
-      .contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params }, "*");
-  }, fallback);
-  const link = frame.getByLabel("Copy this local link into the built-in browser");
-  assert.equal(await link.inputValue(), fallback.structuredContent.url);
-  await call("video_review_cancel", { id: fallback.structuredContent.id });
+  // Reuse the same panel for a large review and a blocked system browser.
+  const large = join(home, "large.mp4");
+  await copyFile(file, large);
+  await truncate(large, 24 * 1024 * 1024 + 1);
+  for (const args of [{ file: large }, { file, mode: "browser" }]) {
+    const fallback = await call("video_review_open", { ...args, lang: "en" });
+    const { id, mode, opened, url } = fallback.structuredContent;
+    assert.equal(mode, args.mode ?? "in_app");
+    assert.equal(opened, false);
+    await showResult(fallback);
+    const link = frame.getByLabel("Copy this local link into the built-in browser");
+    await frame.locator(`input[readonly][value="${url}"]`).waitFor();
+    assert.equal(await link.inputValue(), url);
+    await call("video_review_cancel", { id });
+  }
   console.log("MCP App iframe → submitted review → PNG readback passed");
 } finally {
   await browser?.close();

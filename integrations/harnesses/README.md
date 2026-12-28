@@ -85,8 +85,8 @@ node runtime/cli.mjs mcp
 ```
 
 - **CLI** · 可用 `--lang en` 切换为英文，`--no-open` 只打印本机链接，`--out <目录>` 指定保存位置。保持命令运行，提交或取消后从 stdout 读取 JSON。默认保存到 `~/.local/share/video-markup/reviews/<id>/`，包含 Markdown、JSON 和 PNG。取消不生成批注文件。
-- **MCP** · 在客户端里将命令设为 `node`，两个参数依次为构建后 `runtime/cli.mjs` 的绝对路径和 `mcp`。可配合 [Skill](../../skills/video-markup/SKILL.md)。会话链接仅限本机使用，请勿分享。提交后 Agent 可以读取意见和截图，使用远程模型时请留意发送内容。
+- **MCP** · 在客户端里将命令设为 `node`，两个参数依次为构建后 `runtime/cli.mjs` 的绝对路径和 `mcp`。未指定 `--host` 的通用 MCP 服务在无法内嵌时默认启动系统浏览器。设置环境变量 `VIDEO_MARKUP_NO_OPEN=1` 可改为只返回链接。可配合 [Skill](../../skills/video-markup/SKILL.md)。会话链接仅限本机使用，请勿分享。提交后 Agent 可以读取意见和截图，使用远程模型时请留意发送内容。
 
 Use `--lang en` for English, `--no-open` for a local link on stderr, or `--out <directory>` for a custom output folder. Keep the process running until stdout returns the submitted or cancelled JSON result. Submitted reviews include Markdown, JSON and PNG files under `~/.local/share/video-markup/reviews/<id>/` by default. Cancelling leaves no review files.
 
-For MCP, configure `node` with the absolute path to the built `runtime/cli.mjs` and `mcp` as separate arguments. The [skill](../../skills/video-markup/SKILL.md) explains how to use the tools. Keep the local link private. The calling agent can read submitted notes and screenshots, which may be sent to its model provider.
+For MCP, configure `node` with the absolute path to the built `runtime/cli.mjs` and `mcp` as separate arguments. Without `--host`, the generic MCP server opens the system browser when it cannot embed the player. Set `VIDEO_MARKUP_NO_OPEN=1` to return just the link instead. The [skill](../../skills/video-markup/SKILL.md) explains how to use the tools. Keep the local link private. The calling agent can read submitted notes and screenshots, which may be sent to its model provider.
