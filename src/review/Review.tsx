@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUpRight, Check, Film, ListChecks, MessageSquare, X } from "lucide-react";
 import { formatMarksPromptBlock, markImageIds, VideoMarkupStore } from "../core/store.js";
 import type { DraftSyncAdapter, MarkupPoint } from "../core/types.js";
@@ -22,6 +22,7 @@ interface ReviewProps {
   src: string;
   submit: (payload: ReviewPayload) => Promise<void>;
   cancel: () => Promise<void>;
+  onPlayerReady: (() => Promise<unknown>) | undefined;
 }
 
 // Leave ordinary frames untouched. Keep large captures within the image tool's
@@ -54,7 +55,7 @@ export function Review(props: ReviewProps) {
   return <SessionReview key={props.session.id} {...props} />;
 }
 
-function SessionReview({ session, src, submit, cancel }: ReviewProps) {
+function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewProps) {
   const { id: videoKey, name, lang: locale } = session;
   const zh = locale === "zh";
   const vscode = !!(window.__VM_HOST__ && window.acquireVsCodeApi);
@@ -68,6 +69,33 @@ function SessionReview({ session, src, submit, cancel }: ReviewProps) {
   const [error, setError] = useState("");
   const [status, setStatus] = useState<"draft" | "working" | "submitted" | "cancelled">("draft");
   const stage = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const video = stage.current?.querySelector("video");
+    if (!video || !onPlayerReady) return;
+    // A mounted iframe or a downloaded file alone does not mean a playable frame is visible.
+    let visible = false;
+    let reported = false;
+    const check = () => {
+      if (reported || !visible || document.hidden || video.error ||
+          video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
+      reported = true;
+      void onPlayerReady().catch(() => { reported = false; });
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = !!entry && entry.intersectionRatio > 0;
+      check();
+    });
+    observer.observe(video);
+    video.addEventListener("loadeddata", check);
+    video.addEventListener("playing", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      observer.disconnect();
+      video.removeEventListener("loadeddata", check);
+      video.removeEventListener("playing", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [onPlayerReady]);
   const images = useRef(new Map<string, string>());
   const adapter = useMemo<DraftSyncAdapter>(() => ({
     async onUpsertImage(id, file) {

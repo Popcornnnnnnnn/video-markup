@@ -7,6 +7,13 @@ import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
+// Keep one self-contained player per process. Hosts may remove the old
+// plugin directory during an update while this process still owns a review.
+let player;
+export function playerHtml() {
+  return player ??= readFile(new URL("../dist/review/index.html", import.meta.url), "utf8");
+}
+
 const MiB = 1024 * 1024;
 const MAX_BODY = 96 * MiB;
 const types = new Map([
@@ -171,6 +178,7 @@ export async function createSession({
       // VS Code streams its own file URI and owns the lifetime of the draft.
       await handle.close();
     } else {
+      await playerHtml();
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
     }
@@ -181,6 +189,14 @@ export async function createSession({
   const info = { id, name: basename(video), size, mime, lang };
   const host = editorPanel ? null : "127.0.0.1:" + server.address().port;
   const origin = "http://" + host;
+  const firstFrame = Promise.withResolvers();
+  let surface = null;
+  function markReady(view) {
+    pending();
+    if (surface) return;
+    surface = view;
+    firstFrame.resolve();
+  }
   let status = "pending";
   let result = null;
   let saving = null;
@@ -255,6 +271,11 @@ export async function createSession({
         || (!key && req.method === "GET" && req.headers["sec-fetch-mode"] === "navigate"), "Invalid site", 403);
       if (req.method === "POST") {
         pending();
+        if (key === "ready") {
+          await body(req);
+          markReady("page");
+          return json({ ok: true });
+        }
         if (key === "cancel") {
           await cancel(res);
           return json({ ok: true });
@@ -272,7 +293,7 @@ export async function createSession({
       check(status === "pending", "Session closed", 410);
       if (key === "session") return json(info);
       if (!key) {
-        const html = await readFile(new URL("../dist/review/index.html", import.meta.url));
+        const html = await playerHtml();
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         return res.end(html);
       }
@@ -304,5 +325,6 @@ export async function createSession({
     status: () => status, result: () => result, close: () => close() };
   if (editorPanel) return session;
   server.on("request", route);
-  return { ...session, url: origin + prefix, read };
+  return { ...session, url: origin + prefix, read,
+    inlineReady: () => markReady("inline"), surface: () => surface, whenReady: firstFrame.promise };
 }

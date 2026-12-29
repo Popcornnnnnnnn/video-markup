@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { createSession } from "../runtime/session.mjs";
+import { createSession, playerHtml } from "../runtime/session.mjs";
 import { openBrowser } from "../runtime/browser.mjs";
 
 const uri = "ui://video-markup/review.html";
@@ -38,17 +38,18 @@ const panes = {
 
 export async function serve(host) {
   let disconnected = false;
-  const mcp = new McpServer({ name: "video-markup", version: "0.2.1" });
+  const mcp = new McpServer({ name: "video-markup", version: "0.2.3" });
+  const html = await playerHtml();
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
       {
         uri,
         mimeType: RESOURCE_MIME_TYPE,
-        text: await readFile(new URL("../dist/review/index.html", import.meta.url), "utf8"),
+        text: html,
       },
     ],
   }));
-  // Only a UI-capable client needs to discover the two private view actions.
+  // Only a UI-capable client needs to discover the private view actions.
   mcp.server.oninitialized = () => {
     const ui = getUiCapability(mcp.server.getClientCapabilities());
     const canRender = !!ui && (!ui.mimeTypes || ui.mimeTypes.includes(RESOURCE_MIME_TYPE));
@@ -62,7 +63,7 @@ export async function serve(host) {
       "video_review_open",
       {
         description:
-          "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. Follow the returned display instruction before video_review_wait. Never submit for the user.",
+          "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. This only requests a player. Follow display instructions and call video_review_wait to confirm a visible frame. Never submit for the user.",
         inputSchema: {
           file: sidePanel ? videoPath.optional() : videoPath,
           lang: z.enum(["zh", "en"]).default("zh"),
@@ -94,7 +95,7 @@ export async function serve(host) {
         // streams byte ranges and returns results through the same wait tool.
         const inline = canRender && mode !== "browser" && size <= 24 * 1024 * 1024;
         const key = inline ? randomUUID() : null;
-        sessions.set(id, { session, key, finished: finished.promise });
+        sessions.set(id, { session, key, finished: finished.promise, confirmed: false });
         const inApp = !inline && host && mode !== "browser";
         const opened =
           !inline && !inApp && process.env.VIDEO_MARKUP_NO_OPEN !== "1" && (await openBrowser(url));
@@ -102,8 +103,10 @@ export async function serve(host) {
           id,
           status: "pending",
           mode: inline ? "inline" : inApp ? "in_app" : "browser",
+          playerReady: false,
+          display: "Do not announce success yet. Call video_review_wait now to check for a visible video frame.",
           ...(inApp && {
-            display: `Open the exact url in ${panes[host]} now, then wait for the human. If unavailable, show a clickable private link in this conversation. Never launch an external browser automatically or interact with the review.`,
+            display: `Open the exact url in ${panes[host]} now, then confirm a visible frame with video_review_wait. If unavailable, show a clickable private link in this conversation. Never launch an external browser automatically or interact with the review.`,
           }),
           opened,
           ...(!inline && { url }),
@@ -129,6 +132,19 @@ export async function serve(host) {
     );
     registerAppTool(
       mcp,
+      "video_review_ready",
+      {
+        description: "Report the first visible video frame in the review view.",
+        inputSchema: credentials,
+        _meta: appOnly,
+      },
+      async ({ id, key }) => {
+        get(id, key).session.inlineReady();
+        return reply({ ok: true });
+      },
+    );
+    registerAppTool(
+      mcp,
       "video_review_finish",
       {
         description: "Handle an explicit submit or cancel in the review view.",
@@ -147,24 +163,42 @@ export async function serve(host) {
     "video_review_wait",
     {
       description:
-        "Wait for the user's decision. If pending, wait again with the same id. Submitted notes include paths to local screenshots. Use video_review_image to view a screenshot by index.",
+        "Confirm the player first. On needs_display, stop polling and follow display instructions. Only repeat while pending with playerReady. Submitted notes include paths to local screenshots. Use video_review_image to view a screenshot by index.",
       inputSchema: { id: sessionId, timeoutMs: z.number().int().min(0).max(25000).default(20000) },
       annotations: { readOnlyHint: true },
     },
     async ({ id, timeoutMs }, extra) => {
-      const { session, finished } = get(id);
+      const entry = get(id);
+      const { session, finished } = entry;
+      // The host can advertise Apps and still fail to mount its sandbox.
+      // Return the first confirmation immediately, even if it preceded this call.
+      const confirming = !entry.confirmed;
       if (session.status() === "pending" && timeoutMs) {
         const timer = new AbortController();
         try {
           await Promise.race([
             finished,
-            delay(timeoutMs, null, { signal: AbortSignal.any([timer.signal, extra.signal]) }),
+            ...(confirming ? [session.whenReady] : []),
+            delay(confirming ? Math.min(timeoutMs, 6000) : timeoutMs, null, {
+              signal: AbortSignal.any([timer.signal, extra.signal]),
+            }),
           ]);
         } finally {
           timer.abort();
         }
       }
       const result = session.result();
+      if (!result && session.status() === "pending") {
+        const surface = session.surface();
+        if (!surface) {
+          const url = session.url;
+          const label = session.lang === "zh" ? "打开批注播放器" : "Open review player";
+          const display = `No visible frame confirmed. Stop polling. Open this same review in ${panes[host] ?? "a visible in-app browser"} once if not already attempted. If blocked or still unconfirmed, show [${label}](${url}) in this conversation and stop. Never open a second review or launch an external browser.`;
+          return reply({ id, status: "needs_display", playerReady: false, url, display });
+        }
+        entry.confirmed = true;
+        return reply({ id, status: "pending", playerReady: true, surface });
+      }
       if (!result) return reply({ id, status: session.status() });
       const { prompt, video, images, jsonPath, markdownPath, marks } = result;
       return reply({

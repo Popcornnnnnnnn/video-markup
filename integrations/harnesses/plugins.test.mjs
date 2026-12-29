@@ -62,6 +62,10 @@ for (const [host, config, variable] of [
       assert.match(review.display, new RegExp(host, "i"));
       assert.equal(existsSync(marker), false);
       assert.equal((await (await fetch(review.url + "session")).json()).id, review.id);
+      // A plugin update can remove the previous package while its process still serves a review.
+      rmSync(join(dir, "dist/review/index.html"));
+      assert.equal((await client.readResource({ uri: resource.contents[0].uri })).contents[0].text, player);
+      assert.equal(await (await fetch(review.url)).text(), player);
       await client.callTool({name:"video_review_cancel", arguments:{id:review.id}});
     } finally {
       await client.close();
@@ -80,11 +84,13 @@ test("a text-only agent receives no draft or images before the user submits", as
       env: { HOME: home, USERPROFILE: home, VIDEO_MARKUP_NO_OPEN: "1" },
     }));
     const { tools } = await client.listTools();
-    assert.ok(!tools.some(tool => ["video_review_chunk", "video_review_finish"].includes(tool.name)));
+    assert.ok(!tools.some(tool => ["video_review_chunk", "video_review_ready", "video_review_finish"].includes(tool.name)));
     const { id, url, mode } = (await call("video_review_open", { file })).structuredContent;
     assert.equal(mode, "in_app");
-    assert.deepEqual((await call("video_review_wait", { id, timeoutMs: 0 })).structuredContent,
-      { id, status: "pending" });
+    const unseen = (await call("video_review_wait", { id, timeoutMs: 0 })).structuredContent;
+    assert.equal(unseen.status, "needs_display");
+    assert.equal(unseen.playerReady, false);
+    assert.equal(unseen.url, url);
     assert.equal((await call("video_review_image", { id, index: 0 })).isError, true);
     const waiting = call("video_review_wait", { id, timeoutMs: 5000 });
     const res = await fetch(url + "submit", {

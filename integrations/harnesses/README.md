@@ -8,6 +8,8 @@
 - **Codex 桌面版、Claude Code 桌面版** 优先使用客户端提供的交互视图。没有该视图时，插件会让 Agent 在当前窗口的内置浏览器打开播放器。Claude Code 使用桌面应用 Code 页的 Browser 面板。
 - **终端或内置浏览器受限时**，对话里会给出本机链接。可以把完整链接粘贴到同一台电脑的应用内浏览器。只有明确要求外部浏览器时，插件才会唤起系统浏览器。
 
+播放器在可见区域加载出第一帧后，插件才确认打开成功。如果聊天卡片没显示，Agent 会尝试在应用内打开同一次批注。若仍未显示，请使用对话里的本机链接。
+
 请保持会话连接，未提交的批注会在一小时后过期。单张截图超过 6 MiB 时会缩小，核对页显示的就是提交版本。每次最多 128 张截图，提交内容总计最多 96 MiB。以下安装命令只在本机生效。
 
 ## Build · 构建
@@ -52,6 +54,8 @@ Use Node.js 22+ on the same machine as the video. From the repository root, buil
 - **Antigravity App** opens videos up to 24 MiB in the Video Markup side panel when MCP Apps are available. For larger files the agent can stream the review in the built-in browser.
 - **Codex desktop and Claude Code desktop** use an embedded view where supported. Otherwise the plugin asks your agent to open the player in the app's built-in browser. In Claude Desktop this is the Browser pane of the Code tab.
 - **Terminal or restricted browser** sessions get a private link. Paste the entire URL into an in-app browser on the same computer. The plugins only launch the system browser on explicit request.
+
+The plugin confirms opening only after a video frame loads in view. If the chat player fails to appear, the agent can open the same review in an in-app tab. If that fails, use the private link in chat.
 
 Stay connected and submit within one hour. Individual screenshots over 6 MiB are resized before preview. Each submission supports up to 128 screenshots and a total payload of 96 MiB. The commands above install plugins locally.
 

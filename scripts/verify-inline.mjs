@@ -34,7 +34,9 @@ try {
   const opened = await call("video_review_open", { file, lang: "zh" });
   const { id, mode } = opened.structuredContent;
   assert.equal(mode, "inline");
-  assert.equal((await call("video_review_wait", { id, timeoutMs: 0 })).structuredContent.status, "pending");
+  assert.equal(opened.structuredContent.playerReady, false);
+  assert.equal(opened.structuredContent.url, undefined);
+  assert.equal((await call("video_review_ready", { id, key: crypto.randomUUID() })).isError, true);
   const html = (await client.readResource({ uri })).contents[0].text;
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 1260, height: 790 } });
@@ -87,13 +89,19 @@ try {
         .contentWindow.postMessage({ jsonrpc: "2.0", method: "ui/notifications/tool-result", params }, "*");
     }, result);
   await frame.getByText(/Ask your agent|告诉 Agent/).waitFor();
+  // Even a decoded video must not confirm readiness in a hidden panel.
+  await page.locator("iframe").evaluate((el) => { el.style.display = "none"; });
   await showResult(opened);
+  await frame.locator("video").evaluate(async (video) => {
+    if (video.readyState < 2)
+      await new Promise((resolve) => video.addEventListener("loadeddata", resolve, { once: true }));
+  });
+  assert.equal((await call("video_review_wait", { id, timeoutMs: 50 })).structuredContent.status, "needs_display");
+  await page.locator("iframe").evaluate((el) => { el.style.display = "block"; });
+  assert.deepEqual((await call("video_review_wait", { id, timeoutMs: 3000 })).structuredContent,
+    { id, status: "pending", playerReady: true, surface: "inline" });
   const area = frame.locator("[data-video-markup-gesture]");
   await area.hover();
-  await frame.locator("video").evaluate(async (v) => {
-    if (v.readyState < 2)
-      await new Promise((resolve) => v.addEventListener("loadeddata", resolve, { once: true }));
-  });
   const box = await area.boundingBox();
   await page.mouse.move(box.x + box.width * 0.59, box.y + box.height * 0.09);
   await page.mouse.down();
@@ -117,6 +125,29 @@ try {
   // An unusually large local PNG must never disconnect other reviews.
   await truncate(result.images[0], 8 * 1024 * 1024);
   assert.equal((await call("video_review_image", { id, index: 0 })).structuredContent.path, result.images[0]);
+  // Simulate a host that advertises Apps but never mounts the widget.
+  const missing = await call("video_review_open", { file, lang: "zh" });
+  const sameId = missing.structuredContent.id;
+  const unseen = (await call("video_review_wait", { id: sameId, timeoutMs: 100 })).structuredContent;
+  assert.equal(unseen.status, "needs_display");
+  assert.equal(unseen.url, missing._meta.url);
+  assert.ok(unseen.display.includes(`[打开批注播放器](${unseen.url})`));
+  const tab = await browser.newPage({ viewport: { width: 800, height: 760 } });
+  await tab.goto(unseen.url);
+  assert.deepEqual((await call("video_review_wait", { id: sameId, timeoutMs: 3000 })).structuredContent,
+    { id: sameId, status: "pending", playerReady: true, surface: "page" });
+  await tab.getByTestId("review-comment").fill("保留原画幅");
+  await tab.screenshot({ path: ".verify/confirmed-player.png" });
+  const submitted = call("video_review_wait", { id: sameId, timeoutMs: 5000 });
+  await tab.getByTestId("review-submit").click();
+  await tab.getByTestId("review-submitted").waitFor();
+  const recovered = (await submitted).structuredContent;
+  assert.equal(recovered.id, sameId);
+  assert.equal(recovered.status, "submitted");
+  assert.equal(recovered.prompt, "保留原画幅");
+  await tab.close();
+  console.log("Missing widget → same review in a visible tab → submission passed");
+
   // Reuse the same panel for a large review and a blocked system browser.
   const large = join(home, "large.mp4");
   await copyFile(file, large);
