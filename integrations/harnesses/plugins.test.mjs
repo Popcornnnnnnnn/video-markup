@@ -62,6 +62,10 @@ for (const [host, config, variable] of [
       assert.match(review.display, new RegExp(host, "i"));
       assert.equal(existsSync(marker), false);
       assert.equal((await (await fetch(review.url + "session")).json()).id, review.id);
+      // A plugin update can remove the previous package while its process still serves a review.
+      rmSync(join(dir, "dist/review/index.html"));
+      assert.equal((await client.readResource({ uri: resource.contents[0].uri })).contents[0].text, player);
+      assert.equal(await (await fetch(review.url)).text(), player);
       await client.callTool({name:"video_review_cancel", arguments:{id:review.id}});
     } finally {
       await client.close();

@@ -7,6 +7,13 @@ import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 
+// Keep one self-contained player per process. Hosts may remove the old
+// plugin directory during an update while this process still owns a review.
+let player;
+export function playerHtml() {
+  return player ??= readFile(new URL("../dist/review/index.html", import.meta.url), "utf8");
+}
+
 const MiB = 1024 * 1024;
 const MAX_BODY = 96 * MiB;
 const types = new Map([
@@ -171,6 +178,7 @@ export async function createSession({
       // VS Code streams its own file URI and owns the lifetime of the draft.
       await handle.close();
     } else {
+      await playerHtml();
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
     }
@@ -285,7 +293,7 @@ export async function createSession({
       check(status === "pending", "Session closed", 410);
       if (key === "session") return json(info);
       if (!key) {
-        const html = await readFile(new URL("../dist/review/index.html", import.meta.url));
+        const html = await playerHtml();
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         return res.end(html);
       }

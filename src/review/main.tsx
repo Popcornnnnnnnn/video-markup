@@ -47,7 +47,7 @@ function vscode(host: LocalHost) {
 }
 
 async function embedded() {
-  const app = new App({ name: "video-markup", version: "0.2.2" }, {});
+  const app = new App({ name: "video-markup", version: "0.2.3" }, {});
   let current = "";
   let media = "";
   app.ontoolresult = async (result) => {

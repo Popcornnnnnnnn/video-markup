@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { createSession } from "../runtime/session.mjs";
+import { createSession, playerHtml } from "../runtime/session.mjs";
 import { openBrowser } from "../runtime/browser.mjs";
 
 const uri = "ui://video-markup/review.html";
@@ -38,13 +38,14 @@ const panes = {
 
 export async function serve(host) {
   let disconnected = false;
-  const mcp = new McpServer({ name: "video-markup", version: "0.2.2" });
+  const mcp = new McpServer({ name: "video-markup", version: "0.2.3" });
+  const html = await playerHtml();
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
       {
         uri,
         mimeType: RESOURCE_MIME_TYPE,
-        text: await readFile(new URL("../dist/review/index.html", import.meta.url), "utf8"),
+        text: html,
       },
     ],
   }));
