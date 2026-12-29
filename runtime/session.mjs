@@ -181,6 +181,14 @@ export async function createSession({
   const info = { id, name: basename(video), size, mime, lang };
   const host = editorPanel ? null : "127.0.0.1:" + server.address().port;
   const origin = "http://" + host;
+  const firstFrame = Promise.withResolvers();
+  let surface = null;
+  function markReady(view) {
+    pending();
+    if (surface) return;
+    surface = view;
+    firstFrame.resolve();
+  }
   let status = "pending";
   let result = null;
   let saving = null;
@@ -255,6 +263,11 @@ export async function createSession({
         || (!key && req.method === "GET" && req.headers["sec-fetch-mode"] === "navigate"), "Invalid site", 403);
       if (req.method === "POST") {
         pending();
+        if (key === "ready") {
+          await body(req);
+          markReady("page");
+          return json({ ok: true });
+        }
         if (key === "cancel") {
           await cancel(res);
           return json({ ok: true });
@@ -304,5 +317,6 @@ export async function createSession({
     status: () => status, result: () => result, close: () => close() };
   if (editorPanel) return session;
   server.on("request", route);
-  return { ...session, url: origin + prefix, read };
+  return { ...session, url: origin + prefix, read,
+    inlineReady: () => markReady("inline"), surface: () => surface, whenReady: firstFrame.promise };
 }

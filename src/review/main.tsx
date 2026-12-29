@@ -11,10 +11,14 @@ declare global {
   }
 }
 const root = createRoot(document.getElementById("root")!);
-function show({ session, src }: LocalHost, save: (data?: ReviewPayload) => Promise<void>) {
+function show(
+  { session, src }: LocalHost,
+  save: (data?: ReviewPayload) => Promise<void>,
+  onPlayerReady?: () => Promise<unknown>,
+) {
   document.title = session.name + " · video-markup";
   document.documentElement.lang = session.lang;
-  root.render(<Review session={session} src={src} submit={save} cancel={() => save()} />);
+  root.render(<Review session={session} src={src} submit={save} cancel={() => save()} onPlayerReady={onPlayerReady} />);
 }
 async function request(path: string, options?: RequestInit) {
   const res = await fetch(path, options);
@@ -43,7 +47,7 @@ function vscode(host: LocalHost) {
 }
 
 async function embedded() {
-  const app = new App({ name: "video-markup", version: "0.2.1" }, {});
+  const app = new App({ name: "video-markup", version: "0.2.2" }, {});
   let current = "";
   let media = "";
   app.ontoolresult = async (result) => {
@@ -116,7 +120,7 @@ async function embedded() {
       media = URL.createObjectURL(new Blob(parts, { type: session.mime }));
       show({ session, src: media }, async (payload) => {
         await call("video_review_finish", payload ? { payload } : {});
-      });
+      }, () => call("video_review_ready", {}));
     } catch {
       if (current === id) root.render(open);
     }
@@ -128,12 +132,16 @@ async function start() {
   if (window.__VM_HOST__ && window.acquireVsCodeApi) return vscode(window.__VM_HOST__);
   if (window.parent !== window) return embedded();
   const session: Session = await request("./session");
-  show({ session, src: "./video" }, async (payload) => {
-    await request(payload ? "./submit" : "./cancel", {
+  const post = (path: string, payload?: ReviewPayload) =>
+    request(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload ?? {}),
     });
-  });
+  show(
+    { session, src: "./video" },
+    async (payload) => { await post(payload ? "./submit" : "./cancel", payload); },
+    () => post("./ready"),
+  );
 }
 void start().catch(fail);

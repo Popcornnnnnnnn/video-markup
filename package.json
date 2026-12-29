@@ -1,6 +1,6 @@
 {
   "name": "video-markup",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Annotate local videos and return timestamped notes and screenshots to T3 Code, Claude Code, Codex, Antigravity and VS Code.",
   "type": "module",
   "license": "MIT",
