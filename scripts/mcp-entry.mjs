@@ -37,7 +37,7 @@ const panes = {
 
 export async function serve(host) {
   let disconnected = false;
-  const mcp = new McpServer({ name: "video-markup", version: "0.3.1" });
+  const mcp = new McpServer({ name: "video-markup", version: "0.3.2" });
   const html = await playerHtml();
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
@@ -85,7 +85,10 @@ export async function serve(host) {
             display: "This connection lacks interactive chat cards. Explain that annotation is unavailable here. Show a playback-only video embed in the reply when supported. Stop. Never use a browser, terminal or link.",
           });
         }
-        if ([...sessions.values()].filter(({ session }) => session.status() === "pending").length >= 16)
+        // Loaded chat cards use the browser's Blob and no longer reserve a transfer slot.
+        const active = [...sessions.values()].filter(({ session }) =>
+          session.status() === "pending" && (session.url || !session.surface()));
+        if (active.length >= 16)
           throw Error("Review limit reached. Close unused reviews or start a new connection.");
         const finished = Promise.withResolvers();
         const session = await createSession({

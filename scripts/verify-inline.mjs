@@ -235,10 +235,27 @@ try {
       params: { "openai/modelContext": null },
     }, "*");
   });
-  await frame.getByText("重新添加").click();
+  const reattach = frame.getByText("重新添加");
+  await reattach.waitFor();
+  await frame.locator("[data-video-markup-root]").focus();
+  await page.keyboard.press("Control+z");
+  await reattach.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+Shift+z");
+  await reattach.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.context), []);
+  await reattach.click();
   await checkNote();
   assert.equal(await page.evaluate(() => window.unexpected), undefined);
   assert.equal((await chat("video_review_image", { id: chatId, index: 0 })).isError, true);
+  // A loaded card owns a local Blob and must not consume an active upload slot.
+  const pending = [];
+  for (let i = 0; i < 16; i++) {
+    const next = await chat("video_review_open", { file });
+    assert.equal(next.structuredContent?.mode, "inline");
+    pending.push(next.structuredContent.id);
+  }
+  assert.equal((await chat("video_review_open", { file })).isError, true);
+  for (const id of pending) await chat("video_review_cancel", { id });
   await chat("video_review_cancel", { id: chatId });
   await truncate(large, 96 * 1024 * 1024 + 1);
   const bigger = await chat("video_review_open", { file: large });

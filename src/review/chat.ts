@@ -52,10 +52,7 @@ export function useChatDraft(
   }), [chat]);
   useEffect(() => {
     if (!attach) return;
-    if (detached) {
-      if (!prompt) setDetached(false);
-      return;
-    }
+    if (detached) return;
     if (!prompt && !touched.current) {
       setState("idle");
       return;
@@ -94,7 +91,7 @@ export function useChatDraft(
     return () => { obsolete = true; clearTimeout(timer); };
   }, [attach, prompt, marks, images, pending, retry, detached]);
   return {
-    state: detached ? "detached" : state,
+    state: detached ? (prompt ? "detached" : "idle") : state,
     retry: () => { setDetached(false); setRetry(n => n + 1); },
   };
 }

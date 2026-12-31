@@ -164,20 +164,21 @@ export async function createSession({
   check(mime, "Choose an MP4, M4V, MOV, WebM, MKV or OGV video");
   const id = randomUUID();
   const prefix = "/" + randomBytes(24).toString("base64url") + "/";
-  const handle = await open(video, constants.O_RDONLY | constants.O_NONBLOCK);
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  const handle = await open(video, flags);
   const server = editorPanel || inlineOnly ? null : createServer({ requestTimeout: 60_000, headersTimeout: 10_000 });
-  let size;
+  let size, stat;
   try {
-    const stat = await handle.stat();
+    stat = await handle.stat();
     size = stat.size;
     check(stat.isFile() && size >= 12, "Expected a regular video file");
     const header = Buffer.alloc(12);
     await handle.read(header, 0, header.length, 0);
     check(isVideo(header, mime), "Unsupported video container");
-    if (editorPanel) {
-      // VS Code streams its own file URI and owns the lifetime of the draft.
+    if (!server) {
+      // Only the HTTP player keeps an open file for streaming.
       await handle.close();
-    } else if (server) {
+    } else {
       await playerHtml();
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
@@ -230,9 +231,9 @@ export async function createSession({
     closing ??= Promise.resolve().then(async () => {
       clearTimeout(timer);
       if (saving) await saving.catch(() => {});
-      if (!editorPanel) {
-        server?.close();
-        server?.closeAllConnections();
+      if (server) {
+        server.close();
+        server.closeAllConnections();
         await handle.close();
       }
       if (status === "pending") finish(reason);
@@ -246,9 +247,22 @@ export async function createSession({
       && length > 0 && length <= 8 * MiB, "Invalid video read");
     const data = Buffer.allocUnsafe(Math.min(length, Math.max(0, size - offset)));
     if (!data.length) return data;
-    const { bytesRead } = await handle.read(data, 0, data.length, offset);
-    check(bytesRead > 0, "Video changed during review", 409);
-    return data.subarray(0, bytesRead);
+    // Inline cards may remount long after loading. Reopen only the original file,
+    // for this chunk, and never follow a replacement symlink.
+    const source = inlineOnly ? await open(video, flags | constants.O_NOFOLLOW) : handle;
+    try {
+      if (inlineOnly) {
+        const current = await source.stat();
+        check(current.dev === stat.dev && current.ino === stat.ino && current.size === size &&
+          current.mtimeMs === stat.mtimeMs, "Video changed during review", 409);
+        check(!closing && status === "pending", "Session closed", 410);
+      }
+      const { bytesRead } = await source.read(data, 0, data.length, offset);
+      check(bytesRead > 0, "Video changed during review", 409);
+      return data.subarray(0, bytesRead);
+    } finally {
+      if (inlineOnly) await source.close();
+    }
   }
 
   let receiving = false;

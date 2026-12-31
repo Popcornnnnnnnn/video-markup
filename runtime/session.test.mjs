@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -141,4 +141,21 @@ test("editor panels have no local link and remain editable until the panel close
   assert.equal((await session.submit(payload)).images.length, 4);
   await session.close();
   assert.equal(session.status(), "submitted");
+});
+
+test("inline cards can remount without reading a replacement file", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "markup-card-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "clip.mp4");
+  const bytes = await readFile(file);
+  await writeFile(path, bytes);
+  const { session } = await start(t, { file: path, inlineOnly: true });
+  assert.equal(session.url, undefined);
+  session.inlineReady();
+  assert.deepEqual(await session.read(8, 32), bytes.subarray(8, 40));
+  await rename(path, path + ".old");
+  await writeFile(path, bytes);
+  await assert.rejects(session.read(8, 32), /changed/);
+  await session.close();
+  await assert.rejects(session.read(8, 32), /closed/);
 });
