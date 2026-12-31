@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { ArrowUpRight, Check, Film, ListChecks, MessageSquare, X } from "lucide-react";
 import { formatMarksPromptBlock, markImageIds, VideoMarkupStore } from "../core/store.js";
 import type { DraftSyncAdapter, MarkupPoint } from "../core/types.js";
+import { useChatDraft, type ChatCard } from "./chat.js";
 import { VideoMarkupPlayer } from "../react/VideoMarkupPlayer.js";
 import "../demo/index.css";
 import "./review.css";
@@ -22,6 +23,7 @@ interface ReviewProps {
   src: string;
   submit: (payload: ReviewPayload) => Promise<void>;
   cancel: () => Promise<void>;
+  chat: ChatCard | undefined;
   onPlayerReady: (() => Promise<unknown>) | undefined;
 }
 
@@ -55,7 +57,7 @@ export function Review(props: ReviewProps) {
   return <SessionReview key={props.session.id} {...props} />;
 }
 
-function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewProps) {
+function SessionReview({ session, src, submit, cancel, onPlayerReady, chat }: ReviewProps) {
   const { id: videoKey, name, lang: locale } = session;
   const zh = locale === "zh";
   const vscode = !!(window.__VM_HOST__ && window.acquireVsCodeApi);
@@ -111,9 +113,16 @@ function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewPr
     .filter(Boolean).join("\n\n");
   const busy = status === "working";
   const pending = loading || marks.some(mark => mark.syncState === "pending");
+  const draft = useChatDraft(chat, prompt, marks, images.current, pending);
   const ready = !busy && !pending && !!prompt && marks.every(mark =>
     mark.syncState === "synced" && markImageIds(mark).every(id => images.current.has(id)),
   );
+
+  function retryDraft() {
+    store.retrySync(context);
+    draft.retry();
+    stage.current?.querySelector<HTMLElement>("[data-video-markup-root]")?.focus({ preventScroll: true });
+  }
 
   async function finish(send: boolean) {
     if (busy || (send && !ready)) return;
@@ -166,16 +175,17 @@ function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewPr
       <p>{sent && vscode
         ? (zh ? "在 VS Code 通知里点「复制给 Copilot」，粘贴到对话框后发送。"
           : "Choose Copy for Copilot in the VS Code notification, then paste into chat and send.")
-        : (zh ? "可以返回对话了。" : "You can return to the conversation.")}</p>
+        : sent && chat ? (zh ? "在对话中说「已提交」以读取批注。" : "Tell the chat you submitted to retrieve the review.")
+          : (zh ? "可以返回对话了。" : "You can return to the conversation.")}</p>
     </main>;
   }
 
-  return <main className="review" lang={locale} aria-busy={busy}>
+  return <main className={chat ? "review review-chat" : "review"} lang={locale} aria-busy={busy}>
     <header className="review-header">
       <Film size={18} aria-hidden />
       <h1 title={name}>{name}</h1>
-      <button className="review-text" type="button" data-testid="review-cancel"
-        disabled={busy} onClick={() => void finish(false)}>{zh ? "取消" : "Cancel"}</button>
+      {!chat && <button className="review-text" type="button" data-testid="review-cancel"
+        disabled={busy} onClick={() => void finish(false)}>{zh ? "取消" : "Cancel"}</button>}
     </header>
     <div className="review-grid" inert={busy}>
       <div ref={stage} className="review-stage" onErrorCapture={e => {
@@ -188,14 +198,36 @@ function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewPr
           ? "视频无法播放，请检查文件是否可用，或改用 H.264 编码的 MP4。"
           : "Video unavailable. Check the file or use an H.264 MP4."}</p>}
       </div>
-      <section className="review-notes">
-        <div className="review-heading">
+      {chat && <div className="chat-caption">
+        <span role="status">
+          {draft.state === "failed" ? (zh ? "同步失败，请核对草稿" : "Sync failed. Check draft")
+            : draft.state === "oversize" ? (zh ? "草稿未更新，请删减批注" : "Draft unchanged · Remove some marks")
+            : draft.state === "detached" ? (zh ? "批注已从草稿移除" : "Removed from draft")
+            : draft.state === "saving" ? (zh ? "正在更新草稿…" : "Updating draft…")
+            : draft.state === "attached" ? (zh ? "已附到草稿，发送前可修改" : "Attached to draft · Edit before sending")
+            : prompt ? (zh ? "待提交" : "Ready to submit")
+            : (zh ? "拖框写批注，回车继续看" : "Drag to annotate · Enter to resume")}
+        </span>
+        {draft.state === "detached" && <button className="review-text" onClick={retryDraft}>
+          {zh ? "重新添加" : "Reattach"}
+        </button>}
+        {draft.state === "failed" && <button className="review-text" onClick={retryDraft}>{zh ? "重试" : "Retry"}</button>}
+        {!!prompt && <button type="button" className="review-text" data-testid="review-preview"
+          aria-expanded={preview} onClick={() => setPreview(!preview)}>
+          <ListChecks size={15} />{preview ? (zh ? "收起" : "Hide") : (zh ? "核对" : "Review")}
+        </button>}
+        {!chat.attach && !!prompt && <button className="review-submit" data-testid="review-submit"
+          disabled={!ready} onClick={() => void finish(true)}>{submitLabel}</button>}
+        {error && <p className="review-error" role="alert">{error}</p>}
+      </div>}
+      {(!chat || (preview && prompt)) && <section className="review-notes">
+        {!chat && <div className="review-heading">
           <h2>{zh ? "批注" : "Notes"}{marks.length > 0 && <span>{marks.length}</span>}</h2>
           {!!prompt && <button type="button" className="review-text" data-testid="review-preview"
             aria-expanded={preview} onClick={() => setPreview(!preview)}>
             <ListChecks size={16} />{preview ? (zh ? "返回编辑" : "Edit notes") : (zh ? "核对" : "Preview")}
           </button>}
-        </div>
+        </div>}
         {preview && prompt ? (
           <div className="review-list">
             <pre data-testid="review-prompt">{prompt}</pre>
@@ -247,7 +279,7 @@ function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewPr
             })}
           </div>
         )}
-        <div className="review-footer">
+        {!chat && <div className="review-footer">
           {!(preview && prompt) && <textarea data-testid="review-comment" rows={2} value={comment}
             aria-label={zh ? "整体意见" : "Overall feedback"}
             placeholder={zh ? "补充整体意见（可选）" : "Overall feedback (optional)"}
@@ -259,8 +291,8 @@ function SessionReview({ session, src, submit, cancel, onPlayerReady }: ReviewPr
             <ArrowUpRight size={16} aria-hidden />
           </button>
           {error && <p role="alert" className="review-error">{error}</p>}
-        </div>
-      </section>
+        </div>}
+      </section>}
     </div>
   </main>;
 }

@@ -2,13 +2,15 @@
 
 [English](#english)
 
-用本机 Node.js 22 或更高版本。从仓库根目录运行一次构建，然后任选一个客户端安装。请保留构建目录，尤其是隐藏的市场清单。安装后新开一个会话，输入「打开刚生成的视频，我要批注」。框选后直接输入，按 Enter 继续看，点「提交」才把意见交回当前会话。
+用本机 Node.js 22 或更高版本。从仓库根目录运行一次构建，然后任选一个客户端安装。请保留构建目录，尤其是隐藏的市场清单。安装后新开一个会话，输入「打开刚生成的视频，我要批注」。框选后直接输入，按 Enter 继续看。
 
+- **ChatGPT 桌面版 / Codex** 在支持 MCP Apps 的本地对话中，点名 video-markup，视频会显示在消息里。拖框写意见，点「核对」看文字和截图。客户端支持图文草稿附件时，批注自动附到当前输入框，撤销同步移除。插件不会替你发送。不支持附件时，在卡片里点「提交批注」，再告诉 Agent「已提交」。
+- 超过 96 MiB 或无法传输时，卡片会让你选择原文件。没有交互卡片支持时，只能用客户端原有的视频预览。ChatGPT 插件默认不会打开侧栏、浏览器或本机链接。
 - **Antigravity App** 支持 MCP Apps 时，24 MiB 以内的视频在 Video Markup 侧栏打开。较大的视频由 Agent 在内置浏览器里打开，可以直接跳到后半段。
-- **Codex 桌面版、Claude Code 桌面版** 优先使用客户端提供的交互视图。没有该视图时，插件会让 Agent 在当前窗口的内置浏览器打开播放器。Claude Code 使用桌面应用 Code 页的 Browser 面板。
-- **终端或内置浏览器受限时**，对话里会给出本机链接。可以把完整链接粘贴到同一台电脑的应用内浏览器。只有明确要求外部浏览器时，插件才会唤起系统浏览器。
+- **Claude Code 桌面版** 优先使用客户端提供的交互视图。没有该视图时，插件会让 Agent 在当前窗口的内置浏览器打开播放器。Claude Code 使用桌面应用 Code 页的 Browser 面板。
+- **Claude Code 或 Antigravity 的终端或内置浏览器受限时**，对话里会给出本机链接。可以把完整链接粘贴到同一台电脑的应用内浏览器。只有明确要求外部浏览器时，插件才会唤起系统浏览器。
 
-播放器在可见区域加载出第一帧后，插件才确认打开成功。如果聊天卡片没显示，Agent 会尝试在应用内打开同一次批注。若仍未显示，请使用对话里的本机链接。
+播放器在可见区域加载出第一帧后，插件才确认打开成功。Claude Code 或 Antigravity 的卡片没显示时，Agent 会尝试在应用内打开同一次批注。若仍未显示，请使用对话里的本机链接。
 
 请保持会话连接，未提交的批注会在一小时后过期。单张截图超过 6 MiB 时会缩小，核对页显示的就是提交版本。每次最多 128 张截图，提交内容总计最多 96 MiB。以下安装命令只在本机生效。
 
@@ -49,13 +51,15 @@ agy plugin install "$PWD/dist/plugins/antigravity"
 
 ## English
 
-Use Node.js 22+ on the same machine as the video. From the repository root, build once and choose the install commands above for your client. Keep the generated marketplace directory, including hidden files. In a new session, ask “Open the latest video so I can mark it up.” Draw a box, type a note and press Enter to resume. Submit the reviewed draft to return the notes and screenshots to the conversation.
+Use Node.js 22+ on the same machine as the video. From the repository root, build once and choose the install commands above for your client. Keep the generated marketplace directory, including hidden files. In a new session, ask “Open the latest video so I can mark it up.” Draw a box, type a note and press Enter to resume.
 
+- **ChatGPT desktop / Codex** renders a video in the conversation when a local thread supports MCP Apps. Mention video-markup and drag on the video. Review text and screenshots in the card. On hosts with text and image context, edits and undo update draft attachments. You control sending. Otherwise choose **Submit review** in the card and tell the agent you submitted.
+- For files over 96 MiB or failed transfers, select the original video in the card. Without interactive cards, only the host’s own playback preview may be available. The ChatGPT plugin defaults to inline only and does not open a side panel or browser.
 - **Antigravity App** opens videos up to 24 MiB in the Video Markup side panel when MCP Apps are available. For larger files the agent can stream the review in the built-in browser.
-- **Codex desktop and Claude Code desktop** use an embedded view where supported. Otherwise the plugin asks your agent to open the player in the app's built-in browser. In Claude Desktop this is the Browser pane of the Code tab.
-- **Terminal or restricted browser** sessions get a private link. Paste the entire URL into an in-app browser on the same computer. The plugins only launch the system browser on explicit request.
+- **Claude Code desktop** uses an embedded view where supported. Otherwise the plugin asks your agent to open the player in the app's built-in browser. In Claude Desktop this is the Browser pane of the Code tab.
+- **Claude Code and Antigravity terminal or restricted browser** sessions get a private link. Paste the entire URL into an in-app browser on the same computer. The plugins only launch the system browser on explicit request.
 
-The plugin confirms opening only after a video frame loads in view. If the chat player fails to appear, the agent can open the same review in an in-app tab. If that fails, use the private link in chat.
+The plugin confirms opening only after a video frame loads in view. In Claude Code or Antigravity, if the chat player fails to appear, the agent can open the same review in an in-app tab. If that fails, use the private link in chat.
 
 Stay connected and submit within one hour. Individual screenshots over 6 MiB are resized before preview. Each submission supports up to 128 screenshots and a total payload of 96 MiB. The commands above install plugins locally.
 

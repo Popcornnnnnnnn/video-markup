@@ -31,14 +31,13 @@ const get = (id, key) => {
 // A plugin can ask its host to display a URL. The stdio server itself can
 // launch only an external application, so leave navigation to the host.
 const panes = {
-  codex: "Codex desktop's visible in-app Browser tab (iab)",
   claude: "Claude Desktop's built-in Browser pane in the Code tab",
   antigravity: "Antigravity App's built-in Browser in the side panel",
 };
 
 export async function serve(host) {
   let disconnected = false;
-  const mcp = new McpServer({ name: "video-markup", version: "0.2.3" });
+  const mcp = new McpServer({ name: "video-markup", version: "0.3.2" });
   const html = await playerHtml();
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
@@ -46,6 +45,9 @@ export async function serve(host) {
         uri,
         mimeType: RESOURCE_MIME_TYPE,
         text: html,
+        ...(host === "codex" && {
+          _meta: { "openai/ui": { availableDisplayModes: ["inline"], preferredDisplayMode: "inline" } },
+        }),
       },
     ],
   }));
@@ -62,24 +64,37 @@ export async function serve(host) {
     mcp.registerTool(
       "video_review_open",
       {
-        description:
-          "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. This only requests a player. Follow display instructions and call video_review_wait to confirm a visible frame. Never submit for the user.",
+        description: host === "codex"
+          ? "Show a user-selected local video in the chat message for playback and annotation. Check readiness once, then stop to let the user send their draft. Never redirect or submit for them."
+          : "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. This only requests a player. Follow display instructions and call video_review_wait to confirm a visible frame. Never submit for the user.",
         inputSchema: {
           file: sidePanel ? videoPath.optional() : videoPath,
           lang: z.enum(["zh", "en"]).default("zh"),
-          mode: z.enum(["auto", "inline", "browser"]).default("auto"),
+          mode: host === "codex" ? z.enum(["auto", "inline"]).default("inline")
+            : z.enum(["auto", "inline", "browser"]).default("auto"),
         },
         _meta: meta,
       },
       async ({ file, lang, mode }, { signal }) => {
         // Manual launches from Antigravity's Plugins menu have no file argument.
         if (!file) return reply({ status: "choose_video" }, "Ask the user which local video to review.");
-        if ([...sessions.values()].filter(({ session }) => session.status() === "pending").length >= 16)
+        const chat = host === "codex";
+        if (chat && !canRender) {
+          return reply({
+            status: "inline_unavailable", playerReady: false,
+            display: "This connection lacks interactive chat cards. Explain that annotation is unavailable here. Show a playback-only video embed in the reply when supported. Stop. Never use a browser, terminal or link.",
+          });
+        }
+        // Loaded chat cards use the browser's Blob and no longer reserve a transfer slot.
+        const active = [...sessions.values()].filter(({ session }) =>
+          session.status() === "pending" && (session.url || !session.surface()));
+        if (active.length >= 16)
           throw Error("Review limit reached. Close unused reviews or start a new connection.");
         const finished = Promise.withResolvers();
         const session = await createSession({
           file,
           lang,
+          inlineOnly: chat,
           onFinish: () => {
             finished.resolve();
             void session.close();
@@ -93,12 +108,21 @@ export async function serve(host) {
         const { id, name, size, mime, url } = session;
         // Avoid fetching an entire large export over JSON-RPC. The local player
         // streams byte ranges and returns results through the same wait tool.
-        const inline = canRender && mode !== "browser" && size <= 24 * 1024 * 1024;
+        const inline = chat || (canRender && mode !== "browser" && size <= 24 * 1024 * 1024);
         const key = inline ? randomUUID() : null;
         sessions.set(id, { session, key, finished: finished.promise, confirmed: false });
         const inApp = !inline && host && mode !== "browser";
         const opened =
           !inline && !inApp && process.env.VIDEO_MARKUP_NO_OPEN !== "1" && (await openBrowser(url));
+        if (chat) {
+          return {
+            ...reply({
+              id, mode: "inline", status: "loading", playerReady: false,
+              display: "The player belongs in this message. Check video_review_wait once for readiness, then end the turn so the user can annotate and send their draft. Never open a browser, terminal or link.",
+            }),
+            _meta: { session: { id, name, size, lang, mime }, key, chat: true },
+          };
+        }
         const data = {
           id,
           status: "pending",
@@ -163,7 +187,7 @@ export async function serve(host) {
     "video_review_wait",
     {
       description:
-        "Confirm the player first. On needs_display, stop polling and follow display instructions. Only repeat while pending with playerReady. Submitted notes include paths to local screenshots. Use video_review_image to view a screenshot by index.",
+        "In ChatGPT / Codex check once, then end the turn. For other clients: confirm the player first. On needs_display, stop polling and follow display instructions. Only repeat while pending with playerReady. Submitted notes include paths to local screenshots. Use video_review_image to view a screenshot by index.",
       inputSchema: { id: sessionId, timeoutMs: z.number().int().min(0).max(25000).default(20000) },
       annotations: { readOnlyHint: true },
     },
@@ -190,6 +214,17 @@ export async function serve(host) {
       const result = session.result();
       if (!result && session.status() === "pending") {
         const surface = session.surface();
+        if (!session.url) {
+          if (!surface) return reply({
+            id, status: "inline_unconfirmed", playerReady: false,
+            display: "The chat player has not confirmed a visible frame. Stop here. Do not poll, open a side panel, provide URLs, or ask for terminal commands. The card can still finish loading.",
+          });
+          entry.confirmed = true;
+          return reply({
+            id, status: "inline_ready", playerReady: true, surface,
+            display: "End this turn now. Leave the player in the message and let the user send the draft. Do not poll.",
+          });
+        }
         if (!surface) {
           const url = session.url;
           const label = session.lang === "zh" ? "打开批注播放器" : "Open review player";

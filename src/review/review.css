@@ -205,3 +205,22 @@
   .review { --gutter: 10px; }
   .review-footer textarea, .review-input { font-size: 16px; }
 }
+
+/* Chat messages size themselves to the player. Never size the card from its own iframe height. */
+body:has(.review-chat) { background: transparent; }
+.review-chat { padding: 0; }
+.review-chat .review-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.review-chat .review-header { height: 42px; gap: 6px; color: var(--muted); }
+.review-chat .review-header h1 { font-size: 13px; font-weight: 500; margin-right: 160px; }
+.review-chat .review-stage .vm-root:not(.vm-fullscreen) .vm-actions { right: 0; top: -38px; }
+.review-chat .review-stage .vm-root:not(.vm-fullscreen) .vm-video { max-height: 520px; }
+.review-chat .review-stage .vm-hint { display: none; }
+.review-chat .review-notes { min-height: 0; max-height: 270px; }
+.review-chat .review-list { max-height: 268px; }
+.review-chat .review-list pre { padding: 10px; }
+.review-chat .review-screens { padding: 0 10px 10px; }
+.review-chat .review-screens img:only-of-type { max-height: 156px; }
+.chat-caption { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-height: 34px; color: var(--muted); font-size: 12px; }
+.chat-caption span { margin-right: auto; }
+.chat-caption .review-text, .chat-caption .review-submit { min-height: 28px; font-size: 12px; }
+.review-local { display: grid; gap: 8px; padding: 12px; font-size: 14px; overflow-wrap: anywhere; }

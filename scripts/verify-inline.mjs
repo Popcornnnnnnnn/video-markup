@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 
 const home = await mkdtemp(join(tmpdir(), "markup-app-"));
-const client = new Client(
+const createClient = () => new Client(
   { name: "inline-test", version: "1" },
   {
     capabilities: {
@@ -15,6 +15,8 @@ const client = new Client(
     },
   },
 );
+const client = createClient();
+const codex = createClient();
 let browser;
 try {
   await client.connect(
@@ -51,7 +53,8 @@ try {
   );
   await page.route(appUrl, (route) => route.fulfill({ contentType: "text/html", body: html }));
   await page.goto(hostUrl);
-  await page.exposeFunction("callTool", call);
+  let active = client;
+  await page.exposeFunction("callTool", (name, args) => active.callTool({ name, arguments: args }));
   // Minimal host surrogate. All tool calls go to the real stdio server.
   await page.evaluate(
     ({ appUrl, manual }) => {
@@ -67,12 +70,22 @@ try {
             result: {
               protocolVersion: params.protocolVersion,
               hostInfo: { name: "review-test", version: "1" },
-              hostCapabilities: { serverTools: {} },
+              hostCapabilities: window.noDraft ? { serverTools: {} } : { serverTools: {}, updateModelContext: { text: {}, image: {} },
+                experimental: { "openai/modelContext": {} } },
               hostContext: { theme: "dark", displayMode: "inline" },
             },
           });
         if (method === "ui/notifications/initialized")
           post({ method: "ui/notifications/tool-result", params: manual });
+        if (method === "ui/message" || method === "ui/open-link") window.unexpected = method;
+        if (method === "ui/update-model-context") {
+          if (window.failClear && !params.content.length) {
+            window.failClear = false;
+            return post({ id, error: { code: -32603, message: "Try again" } });
+          }
+          window.context = params.content;
+          post({ id, result: {} });
+        }
         if (method === "tools/call")
           post({ id, result: await window.callTool(params.name, params.arguments) });
       };
@@ -164,8 +177,122 @@ try {
     await call("video_review_cancel", { id });
   }
   console.log("MCP App iframe → submitted review → PNG readback passed");
+
+  // The same player in a ChatGPT message must never redirect or send on its own.
+  await codex.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [resolve("dist/plugins/codex/runtime/cli.mjs"), "mcp", "--host", "codex"],
+    env: { ...process.env, HOME: home, USERPROFILE: home, VIDEO_MARKUP_NO_OPEN: "1" },
+  }));
+  active = codex;
+  const chat = async (name, args) => codex.callTool({ name, arguments: args });
+  const resource = (await codex.readResource({ uri })).contents[0];
+  assert.equal(resource.text, html);
+  assert.deepEqual(resource._meta["openai/ui"], { availableDisplayModes: ["inline"], preferredDisplayMode: "inline" });
+  const review = await chat("video_review_open", { file });
+  const chatId = review.structuredContent.id;
+  assert.equal(review.structuredContent.mode, "inline");
+  assert.ok(!JSON.stringify(review).includes("127.0.0.1"));
+  const stalled = await chat("video_review_wait", { id: chatId, timeoutMs: 0 });
+  assert.equal(stalled.structuredContent.status, "inline_unconfirmed");
+  assert.equal(stalled.structuredContent.url, undefined);
+  await page.setViewportSize({ width: 744, height: 820 });
+  await showResult(review);
+  await frame.locator(".review-chat video").waitFor();
+  const visible = await chat("video_review_wait", { id: chatId, timeoutMs: 3000 });
+  assert.equal(visible.structuredContent.status, "inline_ready");
+  assert.equal(await frame.getByTestId("review-submit").count(), 0);
+  const rect = await area.boundingBox();
+  await page.mouse.move(rect.x + rect.width * .59, rect.y + rect.height * .09);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width * .84, rect.y + rect.height * .54, { steps: 8 });
+  await page.mouse.up();
+  await frame.locator("[data-video-note]:focus").waitFor();
+  await page.keyboard.insertText("把这里缩小一点");
+  const checkNote = () => page.waitForFunction(() => window.context?.[0]?.text?.includes("把这里缩小一点"));
+  await checkNote();
+  const attached = await page.evaluate(() => window.context);
+  assert.match(attached[0].text, /@ .*%/);
+  assert.equal(attached[0]._meta["openai/group"].title, review._meta.session.name);
+  assert.equal(attached[1]._meta["openai/title"], "00:00.00s");
+  assert.equal(attached[1].type, "image");
+  assert.equal(attached[1].mimeType, "image/png");
+  assert.ok(attached[1].data.startsWith("iVBOR"));
+  await frame.locator(".review-chat").screenshot({ path: ".verify/chat-inline.png" });
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { window.failClear = true; });
+  await page.keyboard.press("Control+z");
+  await frame.getByText("重试").click();
+  await page.waitForFunction(() => window.context?.length === 0);
+  await page.keyboard.press("Control+Shift+z");
+  await checkNote();
+  await frame.getByTestId("review-preview").click();
+  assert.equal(await frame.getByTestId("review-prompt").textContent(), attached[0].text);
+  await page.evaluate(() => {
+    window.context = [];
+    document.querySelector("iframe").contentWindow.postMessage({
+      jsonrpc: "2.0", method: "ui/notifications/host-context-changed",
+      params: { "openai/modelContext": null },
+    }, "*");
+  });
+  const reattach = frame.getByText("重新添加");
+  await reattach.waitFor();
+  await frame.locator("[data-video-markup-root]").focus();
+  await page.keyboard.press("Control+z");
+  await reattach.waitFor({ state: "detached" });
+  await page.keyboard.press("Control+Shift+z");
+  await reattach.waitFor();
+  assert.deepEqual(await page.evaluate(() => window.context), []);
+  await reattach.click();
+  await checkNote();
+  assert.equal(await page.evaluate(() => window.unexpected), undefined);
+  assert.equal((await chat("video_review_image", { id: chatId, index: 0 })).isError, true);
+  // A loaded card owns a local Blob and must not consume an active upload slot.
+  const pending = [];
+  for (let i = 0; i < 16; i++) {
+    const next = await chat("video_review_open", { file });
+    assert.equal(next.structuredContent?.mode, "inline");
+    pending.push(next.structuredContent.id);
+  }
+  assert.equal((await chat("video_review_open", { file })).isError, true);
+  for (const id of pending) await chat("video_review_cancel", { id });
+  await chat("video_review_cancel", { id: chatId });
+  await truncate(large, 96 * 1024 * 1024 + 1);
+  const bigger = await chat("video_review_open", { file: large });
+  assert.equal(bigger.structuredContent.mode, "inline");
+  assert.equal(bigger._meta.url, undefined);
+  await showResult(bigger);
+  const picker = frame.locator('input[type="file"]');
+  await picker.setInputFiles(file);
+  assert.equal(await picker.evaluate(el => el.files.length), 0);
+  await picker.setInputFiles(large);
+  await frame.locator(".review-chat video").waitFor();
+  await chat("video_review_cancel", { id: bigger.structuredContent.id });
+  console.log("Chat inline → draft text + image → undo/redo → preview without sending passed");
+
+  // A host without context attachments keeps manual submission in the same card.
+  await page.evaluate(() => { window.noDraft = true; });
+  await page.setViewportSize({ width: 396, height: 680 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.locator("iframe").evaluate(el => { el.src = el.src; });
+  await frame.getByText(/Ask your agent|告诉 Agent/).waitFor();
+  const legacy = await chat("video_review_open", { file, lang: "en" });
+  await showResult(legacy);
+  await frame.locator("[data-video-note-frame]").click();
+  await frame.locator("[data-video-note]:focus").waitFor();
+  await page.keyboard.insertText("Hold this frame");
+  await page.keyboard.press("Escape");
+  await frame.locator(".review-chat").screenshot({ path: ".verify/chat-compact.png" });
+  await frame.getByTestId("review-submit").click();
+  await frame.getByTestId("review-submitted").waitFor();
+  const saved = await chat("video_review_wait", { id: legacy.structuredContent.id });
+  assert.match(saved.structuredContent.prompt, /Hold this frame/);
+  assert.equal(saved.structuredContent.images.length, 1);
+  assert.equal(await page.evaluate(() => window.unexpected), undefined);
+  console.log("Chat without draft support → inline manual submission passed");
 } finally {
   await browser?.close();
+  await codex.close();
   await client.close();
   await rm(home, { recursive: true, force: true });
 }
