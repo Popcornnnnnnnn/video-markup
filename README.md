@@ -249,3 +249,5 @@ pnpm verify     # Headless Chromium 多状态/中英/深浅/桌面+移动端与�
 </details>
 
 [MIT](LICENSE)
+
+友情链接 · [LINUX DO](https://linux.do/)

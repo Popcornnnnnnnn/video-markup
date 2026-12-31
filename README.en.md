@@ -248,3 +248,5 @@ pnpm verify     # Headless Chromium visual + interactive audit (EN/ZH, light/dar
 </details>
 
 [MIT](LICENSE)
+
+Community · [LINUX DO](https://linux.do/)
