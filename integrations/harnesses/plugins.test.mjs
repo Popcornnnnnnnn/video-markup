@@ -57,6 +57,12 @@ for (const [host, config, variable] of [
       const resource = await client.readResource({ uri: "ui://video-markup/review.html" });
       assert.equal(resource.contents[0].text, player);
       const review = (await client.callTool({name:"video_review_open", arguments:{file}})).structuredContent;
+      if (host === "codex") {
+        assert.equal(review.status, "inline_unavailable");
+        assert.equal(review.url, undefined);
+        assert.equal(existsSync(marker), false);
+        return;
+      }
       assert.equal(review.mode, "in_app");
       assert.equal(review.opened, false);
       assert.match(review.display, new RegExp(host, "i"));
@@ -80,7 +86,7 @@ test("a text-only agent receives no draft or images before the user submits", as
   const call = (name, args) => client.callTool({ name, arguments: args });
   try {
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [join(plugins, "codex/runtime/cli.mjs"), "mcp", "--host", "codex"],
+      command: process.execPath, args: [join(plugins, "claude/runtime/cli.mjs"), "mcp", "--host", "claude"],
       env: { HOME: home, USERPROFILE: home, VIDEO_MARKUP_NO_OPEN: "1" },
     }));
     const { tools } = await client.listTools();

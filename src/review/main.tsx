@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { App } from "@modelcontextprotocol/ext-apps";
+import { chatCard, type ChatCard } from "./chat.js";
 import { Review, type ReviewPayload } from "./Review.js";
 
 type Session = { id: string; name: string; size: number; lang: "zh" | "en"; mime: string };
@@ -15,10 +16,11 @@ function show(
   { session, src }: LocalHost,
   save: (data?: ReviewPayload) => Promise<void>,
   onPlayerReady?: () => Promise<unknown>,
+  chat?: ChatCard,
 ) {
   document.title = session.name + " · video-markup";
   document.documentElement.lang = session.lang;
-  root.render(<Review session={session} src={src} submit={save} cancel={() => save()} onPlayerReady={onPlayerReady} />);
+  root.render(<Review session={session} src={src} submit={save} cancel={() => save()} onPlayerReady={onPlayerReady} chat={chat} />);
 }
 async function request(path: string, options?: RequestInit) {
   const res = await fetch(path, options);
@@ -47,11 +49,11 @@ function vscode(host: LocalHost) {
 }
 
 async function embedded() {
-  const app = new App({ name: "video-markup", version: "0.2.3" }, {});
+  const app = new App({ name: "video-markup", version: "0.3.0" }, {});
   let current = "";
   let media = "";
   app.ontoolresult = async (result) => {
-    const meta = result._meta as { session?: Session; key?: string; url?: string } | undefined;
+    const meta = result._meta as { session?: Session; key?: string; url?: string; chat?: boolean } | undefined;
     if (!meta?.session) {
       if (!current && result.structuredContent?.status === "choose_video") {
         root.render(
@@ -62,7 +64,7 @@ async function embedded() {
           </p>,
         );
       } else if (!current)
-        fail(Error("Review unavailable. Reopen in browser mode. 请使用浏览器模式重新打开。"));
+        fail(Error("Video review unavailable. 无法加载视频批注。"));
       return;
     }
     if (meta.session.id === current) return;
@@ -76,7 +78,7 @@ async function embedded() {
         <input readOnly value={url} onFocus={(e) => e.target.select()} style={{ width: "100%" }} />
       </label>
     ) : (
-      <p>{lang === "zh" ? "请使用浏览器模式重新打开。" : "Reopen in browser mode."}</p>
+      <p>{lang === "zh" ? "无法加载批注。" : "Review unavailable."}</p>
     );
     const open =
       url && app.getHostCapabilities()?.openLinks ? (
@@ -100,6 +102,30 @@ async function embedded() {
       if (reply.isError) throw Error("Review tool failed");
       return reply.structuredContent;
     }
+    function play(blob: Blob) {
+      if (current !== id) return;
+      if (media) URL.revokeObjectURL(media);
+      media = URL.createObjectURL(blob);
+      show({ session, src: media }, async (payload) => {
+        await call("video_review_finish", payload ? { payload } : {});
+      }, () => call("video_review_ready", {}), meta?.chat ? chatCard(app, session.name) : undefined);
+    }
+    // A local file handle avoids buffering a large export as base64 inside the conversation.
+    function chooseFile() {
+      root.render(<label className="review-local">
+        {lang === "zh" ? "选择原视频，在此消息内批注" : "Select the original video to annotate here"}
+        <strong>{session.name}</strong>
+        <input type="file" accept="video/*" onChange={e => {
+          const file = e.currentTarget.files?.[0];
+          if (!file) return;
+          if (file.name === session.name && file.size === session.size) return play(file);
+          e.currentTarget.value = "";
+          e.currentTarget.setCustomValidity(lang === "zh" ? "请选取同名、同大小的原视频" : "Select the original video with matching name and size");
+          e.currentTarget.reportValidity();
+        }} />
+      </label>);
+    }
+    if (meta.chat && session.size > 96 * 1024 * 1024) return chooseFile();
     try {
       const parts: ArrayBuffer[] = [];
       for (let offset = 0; offset < session.size; ) {
@@ -115,14 +141,11 @@ async function embedded() {
         parts.push(bytes.buffer);
         offset += bytes.length;
       }
-      if (current !== id) return;
-      if (media) URL.revokeObjectURL(media);
-      media = URL.createObjectURL(new Blob(parts, { type: session.mime }));
-      show({ session, src: media }, async (payload) => {
-        await call("video_review_finish", payload ? { payload } : {});
-      }, () => call("video_review_ready", {}));
+      play(new Blob(parts, { type: session.mime }));
     } catch {
-      if (current === id) root.render(open);
+      if (current !== id) return;
+      if (meta.chat) chooseFile();
+      else root.render(open);
     }
   };
   await app.connect();

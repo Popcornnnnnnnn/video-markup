@@ -153,7 +153,7 @@ async function save(parent, id, video, lang, payload) {
 
 export async function createSession({
   file, lang = "zh", outDir = join(homedir(), ".local", "share", "video-markup", "reviews"),
-  ttlMs = 3_600_000, onFinish, editorPanel = false,
+  ttlMs = 3_600_000, onFinish, editorPanel = false, inlineOnly = false,
 }) {
   check(typeof file === "string" && file.length, "Choose a local video");
   check(lang === "zh" || lang === "en", "Expected zh or en");
@@ -165,7 +165,7 @@ export async function createSession({
   const id = randomUUID();
   const prefix = "/" + randomBytes(24).toString("base64url") + "/";
   const handle = await open(video, constants.O_RDONLY | constants.O_NONBLOCK);
-  const server = createServer({ requestTimeout: 60_000, headersTimeout: 10_000 });
+  const server = editorPanel || inlineOnly ? null : createServer({ requestTimeout: 60_000, headersTimeout: 10_000 });
   let size;
   try {
     const stat = await handle.stat();
@@ -177,7 +177,7 @@ export async function createSession({
     if (editorPanel) {
       // VS Code streams its own file URI and owns the lifetime of the draft.
       await handle.close();
-    } else {
+    } else if (server) {
       await playerHtml();
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
@@ -187,7 +187,7 @@ export async function createSession({
     throw error;
   }
   const info = { id, name: basename(video), size, mime, lang };
-  const host = editorPanel ? null : "127.0.0.1:" + server.address().port;
+  const host = !server ? null : "127.0.0.1:" + server.address().port;
   const origin = "http://" + host;
   const firstFrame = Promise.withResolvers();
   let surface = null;
@@ -231,8 +231,8 @@ export async function createSession({
       clearTimeout(timer);
       if (saving) await saving.catch(() => {});
       if (!editorPanel) {
-        server.close();
-        server.closeAllConnections();
+        server?.close();
+        server?.closeAllConnections();
         await handle.close();
       }
       if (status === "pending") finish(reason);
@@ -324,7 +324,7 @@ export async function createSession({
   const session = { ...info, submit: payload => submit(payload), cancel: () => cancel(),
     status: () => status, result: () => result, close: () => close() };
   if (editorPanel) return session;
-  server.on("request", route);
-  return { ...session, url: origin + prefix, read,
+  server?.on("request", route);
+  return { ...session, ...(server && { url: origin + prefix }), read,
     inlineReady: () => markReady("inline"), surface: () => surface, whenReady: firstFrame.promise };
 }

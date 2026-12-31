@@ -5,7 +5,8 @@
 **Show your agent what to change as you watch.** Draw a box, comment on a frame or select a clip. The player pairs each note with its timestamp and screenshots.
 
 - **[T3 Code enhancement plugin](integrations/t3-code/README.md)** · Mark the video in chat. Notes appear in your draft as you go. Send when ready.
-- **[Claude Code, Codex and Antigravity](integrations/harnesses/README.md#english)** · In a new conversation, ask “Open the latest video so I can mark it up.” Review inside the app where supported. Terminal sessions get a local link. Choose **Preview** to check the text and images, then **Submit review** to return them to your agent.
+- **[ChatGPT desktop / Codex](integrations/harnesses/README.md#codex)** · In a local conversation with MCP Apps, ask “Use video-markup to show the latest video inline.” Drag directly on the video, type a note and press Enter to resume. On hosts with draft attachments, undo removes the text and screenshot together. You send the message.
+- **[Claude Code and Antigravity](integrations/harnesses/README.md#english)** · In a new conversation, ask “Open the latest video so I can mark it up.” Review inside the app where supported. Terminal sessions get a local link. Choose **Preview** to check the text and images, then **Submit review** to return them to your agent.
 - **[VS Code / Copilot](integrations/vscode/README.md#review-in-vs-code)** · Right-click a video, choose **Review Video**, then save and copy for Copilot. You can also start from an MCP-enabled conversation.
 - **[Other agents](integrations/harnesses/README.md#cli--mcp)** · Connect over MCP or use the CLI.
 

@@ -42,7 +42,8 @@ for (const host of ["claude", "codex", "antigravity"]) {
   copy("LICENSE");
   copy("integrations/harnesses/video-markup.png", icon);
   copy("integrations/harnesses/README.md", "README.md");
-  copy("skills/video-markup/SKILL.md");
+  const skill = "skills/video-markup/SKILL.md";
+  copy(host === "codex" ? "integrations/harnesses/codex-skill.md" : skill, skill);
   copy("dist/review/index.html");
   for (const file of runtime) copy("runtime/" + file);
 
