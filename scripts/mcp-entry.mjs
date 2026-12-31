@@ -37,7 +37,7 @@ const panes = {
 
 export async function serve(host) {
   let disconnected = false;
-  const mcp = new McpServer({ name: "video-markup", version: "0.3.0" });
+  const mcp = new McpServer({ name: "video-markup", version: "0.3.1" });
   const html = await playerHtml();
   registerAppResource(mcp, "Video review", uri, {}, async () => ({
     contents: [
@@ -64,19 +64,21 @@ export async function serve(host) {
     mcp.registerTool(
       "video_review_open",
       {
-        description:
-          "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. This only requests a player. Follow display instructions and call video_review_wait to confirm a visible frame. Never submit for the user.",
+        description: host === "codex"
+          ? "Show a user-selected local video in the chat message for playback and annotation. Check readiness once, then stop to let the user send their draft. Never redirect or submit for them."
+          : "Start a human review of a user-selected local video. Use auto unless an external browser was explicitly requested. This only requests a player. Follow display instructions and call video_review_wait to confirm a visible frame. Never submit for the user.",
         inputSchema: {
           file: sidePanel ? videoPath.optional() : videoPath,
           lang: z.enum(["zh", "en"]).default("zh"),
-          mode: z.enum(["auto", "inline", "browser"]).default("auto"),
+          mode: host === "codex" ? z.enum(["auto", "inline"]).default("inline")
+            : z.enum(["auto", "inline", "browser"]).default("auto"),
         },
         _meta: meta,
       },
       async ({ file, lang, mode }, { signal }) => {
         // Manual launches from Antigravity's Plugins menu have no file argument.
         if (!file) return reply({ status: "choose_video" }, "Ask the user which local video to review.");
-        const chat = host === "codex" && mode !== "browser";
+        const chat = host === "codex";
         if (chat && !canRender) {
           return reply({
             status: "inline_unavailable", playerReady: false,

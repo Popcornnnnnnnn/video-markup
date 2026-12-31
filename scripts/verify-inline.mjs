@@ -213,6 +213,8 @@ try {
   await checkNote();
   const attached = await page.evaluate(() => window.context);
   assert.match(attached[0].text, /@ .*%/);
+  assert.equal(attached[0]._meta["openai/group"].title, review._meta.session.name);
+  assert.equal(attached[1]._meta["openai/title"], "00:00.00s");
   assert.equal(attached[1].type, "image");
   assert.equal(attached[1].mimeType, "image/png");
   assert.ok(attached[1].data.startsWith("iVBOR"));
@@ -238,9 +240,16 @@ try {
   assert.equal(await page.evaluate(() => window.unexpected), undefined);
   assert.equal((await chat("video_review_image", { id: chatId, index: 0 })).isError, true);
   await chat("video_review_cancel", { id: chatId });
+  await truncate(large, 96 * 1024 * 1024 + 1);
   const bigger = await chat("video_review_open", { file: large });
   assert.equal(bigger.structuredContent.mode, "inline");
   assert.equal(bigger._meta.url, undefined);
+  await showResult(bigger);
+  const picker = frame.locator('input[type="file"]');
+  await picker.setInputFiles(file);
+  assert.equal(await picker.evaluate(el => el.files.length), 0);
+  await picker.setInputFiles(large);
+  await frame.locator(".review-chat video").waitFor();
   await chat("video_review_cancel", { id: bigger.structuredContent.id });
   console.log("Chat inline → draft text + image → undo/redo → preview without sending passed");
 

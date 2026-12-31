@@ -201,6 +201,7 @@ function SessionReview({ session, src, submit, cancel, onPlayerReady, chat }: Re
       {chat && <div className="chat-caption">
         <span role="status">
           {draft.state === "failed" ? (zh ? "同步失败，请核对草稿" : "Sync failed. Check draft")
+            : draft.state === "oversize" ? (zh ? "草稿未更新，请删减批注" : "Draft unchanged · Remove some marks")
             : draft.state === "detached" ? (zh ? "批注已从草稿移除" : "Removed from draft")
             : draft.state === "saving" ? (zh ? "正在更新草稿…" : "Updating draft…")
             : draft.state === "attached" ? (zh ? "已附到草稿，发送前可修改" : "Attached to draft · Edit before sending")

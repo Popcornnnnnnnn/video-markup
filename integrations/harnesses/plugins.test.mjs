@@ -59,6 +59,9 @@ for (const [host, config, variable] of [
       const review = (await client.callTool({name:"video_review_open", arguments:{file}})).structuredContent;
       if (host === "codex") {
         assert.equal(review.status, "inline_unavailable");
+        assert.ok(!names.includes("video_review_chunk"));
+        const blocked = await client.callTool({ name: "video_review_open", arguments: { file, mode: "browser" } });
+        assert.equal(blocked.isError, true);
         assert.equal(review.url, undefined);
         assert.equal(existsSync(marker), false);
         return;

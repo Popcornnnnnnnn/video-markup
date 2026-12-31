@@ -41,7 +41,7 @@ export function useChatDraft(
 ) {
   const attach = chat?.attach;
   const [detached, setDetached] = useState(false);
-  const [state, setState] = useState<"idle" | "saving" | "attached" | "failed">("idle");
+  const [state, setState] = useState<"idle" | "saving" | "attached" | "failed" | "oversize">("idle");
   const [retry, setRetry] = useState(0);
   const queue = useRef(Promise.resolve());
   const touched = useRef(false);
@@ -71,10 +71,16 @@ export function useChatDraft(
     const timer = window.setTimeout(() => {
       queue.current = queue.current.then(async () => {
         if (obsolete) return;
-        touched.current = !!prompt;
-        const frames = marks.flatMap(mark => markImageIds(mark).map(id => ({
-          title: mark.timecode, url: images.get(id)!,
+        const frames = marks.flatMap(mark => markImageIds(mark).map((id, index) => ({
+          title: mark.range ? `${mark.timecode} · ${index + 1}/3` : mark.timecode,
+          url: images.get(id)!,
         })));
+        const bytes = frames.reduce((sum, frame) => sum + frame.url.length, new Blob([prompt]).size);
+        if (frames.length > 128 || bytes > 96 * 1024 * 1024) {
+          setState("oversize");
+          return;
+        }
+        touched.current = !!prompt;
         try {
           await attach({ prompt, frames });
           if (!obsolete) setState(prompt ? "attached" : "idle");
